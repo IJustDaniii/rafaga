@@ -161,6 +161,8 @@ struct Inner {
 }
 
 struct Shared {
+    /// Para poder arrancar descargas desde cualquier hilo, como el de la ventana.
+    runtime: tokio::runtime::Handle,
     inner: Mutex<Inner>,
     events: broadcast::Sender<Event>,
     running: watch::Sender<usize>,
@@ -184,6 +186,7 @@ impl Manager {
         let items = store.as_ref().map(load).unwrap_or_default();
         let manager = Self {
             shared: Arc::new(Shared {
+                runtime: tokio::runtime::Handle::current(),
                 client: http::build_client(&config)?,
                 limiter: Arc::new(RateLimiter::new(settings.speed_limit)),
                 events: broadcast::channel(1024).0,
@@ -489,7 +492,7 @@ impl Manager {
             let id = download.id;
             self.emit(Event::Changed(download));
             let manager = self.clone();
-            tokio::spawn(async move {
+            self.shared.runtime.spawn(async move {
                 manager.drive(id, job, config, cancel).await;
                 manager.shared.running.send_modify(|n| *n -= 1);
                 manager.pump();

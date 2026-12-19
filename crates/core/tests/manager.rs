@@ -184,3 +184,14 @@ async fn bad_links_fail_clearly() {
     assert!(manager.add(request("no es un enlace".into())).is_err());
     assert!(manager.list().is_empty());
 }
+
+#[test]
+fn works_from_threads_outside_the_runtime() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (server, manager) =
+        runtime.block_on(async { (Server::start(sample(1000, 5)).await, manager(&dir)) });
+    // Como hace la interfaz: sin estar dentro de ninguna tarea de tokio.
+    let id = manager.add(request(server.url("a.bin"))).unwrap().id;
+    runtime.block_on(until(&manager, id, |d| d.status == Status::Finished));
+}
