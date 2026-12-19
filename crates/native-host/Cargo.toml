@@ -1,0 +1,11 @@
+[package]
+name = "rafaga-host"
+description = "Puente de native messaging entre el navegador y Ráfaga"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

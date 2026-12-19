@@ -1,0 +1,11 @@
+[package]
+name = "rafaga-scanner"
+description = "Análisis de seguridad de archivos descargados"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
