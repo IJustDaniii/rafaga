@@ -26,10 +26,11 @@ if ($Cerrar) { return }
 
 New-Item -ItemType Directory -Force "$carpeta\datos", "$carpeta\bajadas", "$carpeta\rules" | Out-Null
 Copy-Item "$PSScriptRoot\..\..\rules\*" "$carpeta\rules" -Force
-# Latin-1 conserva cada byte; los dos identificadores miden lo mismo.
+# Latin-1 conserva cada byte; los dos identificadores miden lo mismo. La letra va
+# pronto porque el compilador guarda aparte el final del texto y no se cambiaría.
 $latin = [Text.Encoding]::GetEncoding(28591)
 $bytes = $latin.GetString([IO.File]::ReadAllBytes((Resolve-Path $Programa)))
-[IO.File]::WriteAllBytes($exe, $latin.GetBytes($bytes.Replace('com.rafaga.descargas', "com.rafaga.prueba-$Copia-")))
+[IO.File]::WriteAllBytes($exe, $latin.GetBytes($bytes.Replace('com.rafaga.descargas', "com.rafaga.$Copia-pruebas")))
 $ajustes = "$carpeta\datos\ajustes.json"
 if (-not (Test-Path $ajustes)) {
     $json = @{ downloads = @{ downloadDir = "$carpeta\bajadas" }; scan = @{ virustotal = $false } } | ConvertTo-Json
