@@ -1,0 +1,115 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fbfbfa, #18181a);
+  --raised: light-dark(#f1f1ef, #222225);
+  --ink: light-dark(#17171a, #f2f2f0);
+  --muted: light-dark(#66666b, #a0a0a6);
+  --line: light-dark(#e3e3e0, #303034);
+  --track: light-dark(#e3e3e0, #343438);
+  /* El color se reserva para el veredicto: si algo tiene color, importa. */
+  --green: light-dark(#1b7a43, #5fcb8b);
+  --yellow: light-dark(#8a5a00, #e9b44c);
+  --red: light-dark(#bd2626, #ff7b72);
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.icon:hover {
+  color: var(--ink);
+  background: var(--raised);
+}
+
+.solid,
+.soft {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.solid {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.solid:hover {
+  opacity: 0.86;
+}
+
+.soft {
+  background: var(--raised);
+}
+
+.soft:hover {
+  background: var(--line);
+}
+
+:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  text-decoration-color: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
