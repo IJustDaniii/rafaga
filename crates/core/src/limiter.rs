@@ -25,6 +25,10 @@ impl RateLimiter {
         *self.next_slot.lock() = Instant::now();
     }
 
+    pub fn is_active(&self) -> bool {
+        self.rate.load(Ordering::Relaxed) > 0
+    }
+
     pub async fn acquire(&self, bytes: u64) {
         let rate = self.rate.load(Ordering::Relaxed);
         if rate == 0 {

@@ -6,6 +6,8 @@ export type Outcome = "ok" | "skipped" | "warning" | "danger";
 export type CheckId = "defender" | "virusTotal" | "fileType" | "archive" | "signature" | "yara";
 export type Category = "video" | "audio" | "image" | "document" | "archive" | "program";
 
+export type Bottleneck = "line" | "perConnection" | "refused" | "singleConnection";
+
 export interface Report {
   level: Level;
   summary: string;
@@ -29,6 +31,7 @@ export interface Download {
   speed: number;
   etaSeconds: number | null;
   connections: number;
+  bottleneck: Bottleneck | null;
   segments: number[];
   resumable: boolean;
   error: string | null;
@@ -41,6 +44,7 @@ export interface Prefs {
   downloads: {
     downloadDir: string;
     connections: number;
+    autoConnections: boolean;
     maxConcurrent: number;
     speedLimit: number;
     segmentThreshold: number;

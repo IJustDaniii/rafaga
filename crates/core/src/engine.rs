@@ -4,15 +4,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use reqwest::header::{CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
 use reqwest::{Client, Response, StatusCode};
-use tokio::sync::mpsc;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -21,22 +22,37 @@ use crate::error::{Error, Result};
 use crate::filename::{numbered, sanitize_file_name, Category};
 use crate::http::{self, RemoteInfo, RequestHeaders};
 use crate::limiter::RateLimiter;
+use crate::pacer::{Pacer, Step, MAX_CONNECTIONS};
 use crate::ranges::RangeSet;
 use crate::state::{part_path, remove_partial, PartState};
 use crate::writer::{Piece, Writer};
 
 const MIB: u64 = 1024 * 1024;
 /// Por debajo de esto no compensa partir el trabajo de una conexión lenta.
-const MIN_STEAL: u64 = 512 * 1024;
+const MIN_STEAL: u64 = 256 * 1024;
+/// Cuánto debería durar cada petición: si fueran cortas, en líneas rápidas se
+/// perdería más tiempo pidiendo que recibiendo.
+const LEASE_SECONDS: f64 = 2.0;
+const MAX_LEASE: u64 = 16 * MIB;
+/// La primera petición ya trae datos, no solo información.
+const FIRST_REQUEST: u64 = 4 * MIB;
+/// Silencio tras el que otra conexión puede quedarse con el tramo.
+const STALLED: Duration = Duration::from_millis(1500);
+/// Para que dos conexiones lentas no se quiten el mismo tramo sin parar.
+const MAX_HANDOFFS: u8 = 3;
+const IDLE_POLL: Duration = Duration::from_millis(100);
+const PACER_TICK: Duration = Duration::from_millis(100);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 const UNKNOWN: u64 = u64::MAX;
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub connections: u8,
+    /// Abrir más conexiones, hasta 32, mientras la descarga se acelere.
+    pub auto_connections: bool,
     /// Tamaño a partir del cual se descarga por segmentos.
     pub segment_threshold: u64,
-    /// `None` elige entre 1 y 4 MB según el tamaño del archivo.
+    /// `None` lo ajusta a la velocidad de cada conexión.
     pub chunk_size: Option<u64>,
     pub max_retries: u32,
     pub backoff_base: Duration,
@@ -48,6 +64,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             connections: 8,
+            auto_connections: true,
             segment_threshold: 4 * MIB,
             chunk_size: None,
             max_retries: 6,
@@ -59,12 +76,8 @@ impl Default for EngineConfig {
 }
 
 impl EngineConfig {
-    fn chunk_for(&self, total: u64) -> u64 {
-        self.chunk_size.unwrap_or(match total {
-            0..=67_108_864 => MIB,
-            67_108_865..=536_870_912 => 2 * MIB,
-            _ => 4 * MIB,
-        })
+    fn first_request(&self) -> u64 {
+        self.chunk_size.unwrap_or(FIRST_REQUEST).max(1)
     }
 
     fn backoff(&self, attempt: u32) -> Duration {
@@ -120,6 +133,20 @@ pub enum EngineEvent {
     Warning(String),
 }
 
+/// Qué impide que la descarga vaya más rápido, cuando se sabe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Bottleneck {
+    /// Más conexiones no aceleran: el tope es la línea o el servidor entero.
+    Line,
+    /// Cada conexión va limitada y ya se usan todas las posibles.
+    PerConnection,
+    /// El servidor rechaza más conexiones.
+    Refused,
+    /// El servidor no admite descargar por partes.
+    SingleConnection,
+}
+
 /// Contadores compartidos con quien observa la descarga.
 #[derive(Debug)]
 pub struct Progress {
@@ -128,6 +155,7 @@ pub struct Progress {
     received: AtomicU64,
     total: AtomicU64,
     connections: AtomicUsize,
+    bottleneck: Mutex<Option<Bottleneck>>,
 }
 
 impl Default for Progress {
@@ -137,6 +165,7 @@ impl Default for Progress {
             received: AtomicU64::new(0),
             total: AtomicU64::new(UNKNOWN),
             connections: AtomicUsize::new(0),
+            bottleneck: Mutex::new(None),
         }
     }
 }
@@ -161,6 +190,14 @@ impl Progress {
 
     pub fn connections(&self) -> usize {
         self.connections.load(Ordering::Relaxed)
+    }
+
+    pub fn bottleneck(&self) -> Option<Bottleneck> {
+        *self.bottleneck.lock()
+    }
+
+    fn set_bottleneck(&self, value: Option<Bottleneck>) {
+        *self.bottleneck.lock() = value;
     }
 
     pub fn histogram(&self, buckets: usize) -> Vec<u8> {
@@ -231,17 +268,23 @@ async fn run_once(
     events: &mpsc::UnboundedSender<EngineEvent>,
     cancel: &CancellationToken,
 ) -> Result<Completed, Failure> {
-    let (mut info, whole) = probe_with_retries(ctx, job, cancel)
+    let saved = job
+        .target
+        .as_ref()
+        .and_then(|t| Some((t, PartState::load(t)?)));
+    // Al reanudar, el principio ya suele estar: basta con comprobar un byte.
+    let ask = if saved.is_some() || force_single {
+        1
+    } else {
+        ctx.config.first_request()
+    };
+    let (mut info, response) = open_with_retries(ctx, job, ask, cancel)
         .await
         .map_err(|e| (job.target.clone(), e))?;
     if force_single {
         info.accepts_ranges = false;
     }
 
-    let saved = job
-        .target
-        .as_ref()
-        .and_then(|t| Some((t, PartState::load(t)?)));
     let (target, state) = match saved {
         Some((target, state)) if state.matches(&info) => {
             tracing::info!(done = state.done.len(), "reanudando descarga");
@@ -268,10 +311,16 @@ async fn run_once(
     });
     let (size, sha256) = match info.size {
         Some(total) if info.accepts_ranges => {
-            drop(whole);
-            segmented(ctx, job, &info, total, state, &target, progress, cancel).await
+            let first = (ask > 1).then(|| (response, ask.min(total)));
+            segmented(
+                ctx, job, &info, total, state, first, &target, progress, cancel,
+            )
+            .await
         }
-        _ => single(ctx, job, &info, whole, &target, progress, cancel).await,
+        _ => {
+            let whole = Some(response).filter(|r| r.status() == StatusCode::OK);
+            single(ctx, job, &info, whole, &target, progress, cancel).await
+        }
     }
     .map_err(fail)?;
 
@@ -279,20 +328,21 @@ async fn run_once(
     Ok(Completed { path, size, sha256 })
 }
 
-async fn probe_with_retries(
+async fn open_with_retries(
     ctx: &EngineContext,
     job: &Job,
+    ask: u64,
     cancel: &CancellationToken,
-) -> Result<(RemoteInfo, Option<Response>)> {
+) -> Result<(RemoteInfo, Response)> {
     let mut attempt = 0;
     loop {
         let result = tokio::select! {
             () = cancel.cancelled() => return Err(Error::Cancelled),
-            result = http::probe_open(&ctx.client, &job.url, &job.headers) => result,
+            result = http::open(&ctx.client, &job.url, &job.headers, ask) => result,
         };
-        let error = match result {
+        let (error, pause) = match result {
             Ok(found) => return Ok(found),
-            Err(error) => error,
+            Err((error, pause)) => (error, pause.unwrap_or_default()),
         };
         attempt += 1;
         let transient = match &error {
@@ -303,7 +353,10 @@ async fn probe_with_retries(
         if !transient || attempt > ctx.config.max_retries {
             return Err(error);
         }
-        wait(ctx.config.backoff(attempt), cancel).await?;
+        if pause > MAX_RETRY_AFTER {
+            return Err(Error::Throttled);
+        }
+        wait(ctx.config.backoff(attempt).max(pause), cancel).await?;
     }
 }
 
@@ -400,6 +453,7 @@ async fn single(
         // Sin rangos no hay forma de continuar: cada intento empieza de cero.
         progress.reset(RangeSet::default(), info.size);
         progress.connections.store(1, Ordering::Relaxed);
+        progress.set_bottleneck(Some(Bottleneck::SingleConnection));
         let file = open_part(target, info.size, false)?;
         let (tx, handle) = spawn_writer(Writer {
             file,
@@ -467,86 +521,193 @@ async fn stream_whole(
 
 // -------------------------------------------------------------- por segmentos
 
-/// Tramo asignado a una conexión. Otra puede recortarle el final (`steal`).
-struct Lease(Mutex<(u64, u64)>);
+/// Tramo asignado a una conexión. Otra puede recortarle el final o, si se
+/// queda parada, quitárselo entero.
+struct Lease {
+    range: Mutex<(u64, u64)>,
+    begin: u64,
+    since: Instant,
+    last_data: Mutex<Instant>,
+    handoffs: u8,
+    /// Avisa a su dueña de que ya no tiene nada que esperar.
+    taken: Notify,
+}
 
 impl Lease {
-    fn new(start: u64, end: u64) -> Arc<Self> {
-        Arc::new(Self(Mutex::new((start, end))))
+    fn new(start: u64, end: u64, handoffs: u8) -> Arc<Self> {
+        let now = Instant::now();
+        Arc::new(Self {
+            range: Mutex::new((start, end)),
+            begin: start,
+            since: now,
+            last_data: Mutex::new(now),
+            handoffs,
+            taken: Notify::new(),
+        })
     }
 
     fn bounds(&self) -> (u64, u64) {
-        *self.0.lock()
+        *self.range.lock()
+    }
+
+    fn left(&self) -> u64 {
+        let (pos, end) = self.bounds();
+        end.saturating_sub(pos)
+    }
+
+    /// Bytes por segundo desde que se asignó, contando la espera inicial.
+    fn rate(&self) -> f64 {
+        let seconds = self.since.elapsed().as_secs_f64().max(0.001);
+        (self.bounds().0 - self.begin) as f64 / seconds
     }
 
     /// Reserva hasta `len` bytes: devuelve desde dónde y cuántos le tocan.
     fn claim(&self, len: u64) -> (u64, u64) {
-        let mut range = self.0.lock();
+        *self.last_data.lock() = Instant::now();
+        let mut range = self.range.lock();
         let start = range.0;
         let taken = len.min(range.1.saturating_sub(start));
         range.0 += taken;
         (start, taken)
     }
 
-    fn steal(&self) -> Option<Arc<Self>> {
-        let mut range = self.0.lock();
+    fn steal_half(&self) -> Option<Arc<Self>> {
+        let mut range = self.range.lock();
         let left = range.1.saturating_sub(range.0);
         if left < MIN_STEAL * 2 {
             return None;
         }
         let middle = range.0 + left / 2;
         let end = std::mem::replace(&mut range.1, middle);
-        Some(Self::new(middle, end))
+        Some(Self::new(middle, end, self.handoffs))
+    }
+
+    /// ¿Va tan mal, comparada con las demás, que conviene volver a pedirlo?
+    fn is_stuck(&self, typical: f64) -> bool {
+        if self.handoffs >= MAX_HANDOFFS || self.since.elapsed() < STALLED {
+            return false;
+        }
+        let rate = self.rate();
+        let eta = self.left() as f64 / rate.max(1.0);
+        self.last_data.lock().elapsed() >= STALLED
+            || (rate < typical / 4.0 && eta > 2.0 * STALLED.as_secs_f64())
+    }
+
+    fn take_over(&self) -> Arc<Self> {
+        let mut range = self.range.lock();
+        let (pos, end) = *range;
+        range.1 = pos;
+        self.taken.notify_one();
+        Self::new(pos, end, self.handoffs + 1)
     }
 }
 
-/// Cola de trozos pendientes más los que están en curso.
+enum Next {
+    Lease(Arc<Lease>),
+    /// No queda nada libre, pero lo que está en curso aún podría fallar.
+    Wait,
+    Done,
+}
+
+/// Lo que falta por pedir más lo que está en curso.
 struct Queue {
     pending: VecDeque<(u64, u64)>,
     active: Vec<Option<Arc<Lease>>>,
     live: usize,
+    /// Conexiones que sobran: se van al terminar su tramo.
+    surplus: usize,
+    /// Velocidad habitual de una conexión.
+    typical: f64,
+    fixed_chunk: Option<u64>,
 }
 
 impl Queue {
-    fn new(gaps: &[(u64, u64)], chunk: u64, workers: usize) -> Self {
-        // Con una sola conexión, pedir a trozos solo añadiría esperas.
-        let step = if workers == 1 { u64::MAX } else { chunk.max(1) };
-        let mut pending = VecDeque::new();
-        for &(mut start, end) in gaps {
-            while start < end {
-                let stop = start.saturating_add(step).min(end);
-                pending.push_back((start, stop));
-                start = stop;
-            }
-        }
+    fn new(gaps: Vec<(u64, u64)>, fixed_chunk: Option<u64>) -> Self {
         Self {
-            pending,
-            active: vec![None; workers],
-            live: workers,
+            pending: gaps.into(),
+            active: Vec::new(),
+            live: 0,
+            surplus: 0,
+            typical: 0.0,
+            fixed_chunk,
         }
     }
 
-    /// Siguiente tramo para la conexión `id`. Cuando la cola se vacía, parte
-    /// por la mitad el tramo al que más le queda: nadie espera a la más lenta.
-    fn next(&mut self, id: usize) -> Option<Arc<Lease>> {
-        self.active[id] = None;
-        let lease = match self.pending.pop_front() {
-            Some((start, end)) => Some(Lease::new(start, end)),
-            None => self
-                .active
-                .iter()
-                .flatten()
-                .max_by_key(|l| {
-                    let (pos, end) = l.bounds();
-                    end.saturating_sub(pos)
-                })
-                .and_then(|l| l.steal()),
-        };
-        if lease.is_none() {
-            self.live -= 1;
+    fn join(&mut self) -> usize {
+        self.active.push(None);
+        self.live += 1;
+        self.active.len() - 1
+    }
+
+    /// Tamaño del siguiente tramo, según lo que rinde quien lo pide.
+    fn share(&self, rate: f64) -> u64 {
+        if self.live == 1 {
+            return u64::MAX;
         }
-        self.active[id].clone_from(&lease);
-        lease
+        if let Some(size) = self.fixed_chunk {
+            return size.max(1);
+        }
+        let pending: u64 = self.pending.iter().map(|(start, end)| end - start).sum();
+        // Hacia el final, tramos menores para que todas acaben a la vez.
+        let fair = pending / (2 * self.live as u64);
+        let wanted = if rate > 0.0 {
+            (rate * LEASE_SECONDS) as u64
+        } else {
+            FIRST_REQUEST
+        };
+        wanted.min(fair).clamp(MIB, MAX_LEASE)
+    }
+
+    /// Asigna a `id` los primeros `len` bytes pendientes.
+    fn assign(&mut self, id: usize, len: u64) -> Option<Arc<Lease>> {
+        let (start, end) = self.pending.pop_front()?;
+        let stop = start.saturating_add(len).min(end);
+        if stop < end {
+            self.pending.push_front((stop, end));
+        }
+        let lease = Lease::new(start, stop, 0);
+        self.active[id] = Some(lease.clone());
+        Some(lease)
+    }
+
+    /// Siguiente tramo para la conexión `id`. Cuando no queda nada por pedir,
+    /// ayuda a la que más le falta: nadie espera a la más lenta.
+    fn next(&mut self, id: usize) -> Next {
+        let mut rate = 0.0;
+        if let Some(lease) = self.active[id].take() {
+            rate = lease.rate();
+            let weight = if self.typical > 0.0 { 0.2 } else { 1.0 };
+            self.typical += (rate - self.typical) * weight;
+        }
+        if self.surplus > 0 && self.live > 1 {
+            self.surplus -= 1;
+            self.live -= 1;
+            return Next::Done;
+        }
+        let size = self.share(rate.max(self.typical));
+        if let Some(lease) = self.assign(id, size) {
+            return Next::Lease(lease);
+        }
+        let mut busy: Vec<_> = self.active.iter().flatten().collect();
+        if busy.is_empty() {
+            self.live -= 1;
+            return Next::Done;
+        }
+        // `cached`: los demás hilos siguen avanzando, y un orden que cambia
+        // mientras se ordena hace fallar a `sort_by_key`.
+        busy.sort_by_cached_key(|lease| std::cmp::Reverse(lease.left()));
+        let found = busy[0].steal_half().or_else(|| {
+            busy.iter()
+                .find(|lease| lease.left() > 0 && lease.is_stuck(self.typical))
+                .map(|lease| lease.take_over())
+        });
+        match found {
+            Some(lease) => {
+                self.active[id] = Some(lease.clone());
+                Next::Lease(lease)
+            }
+            None => Next::Wait,
+        }
     }
 
     /// La conexión `id` abandona y devuelve lo suyo, salvo que sea la última.
@@ -576,6 +737,8 @@ struct Segmented {
     total: u64,
     queue: Mutex<Queue>,
     progress: Arc<Progress>,
+    /// El servidor rechazó alguna conexión: no se abren más.
+    refused: AtomicBool,
 }
 
 enum Fault {
@@ -592,6 +755,46 @@ impl From<reqwest::Error> for Fault {
     }
 }
 
+/// Las conexiones de una descarga, que pueden aumentar sobre la marcha.
+struct Crew {
+    shared: Arc<Segmented>,
+    tx: mpsc::Sender<Piece>,
+    stop: CancellationToken,
+    set: JoinSet<Result<()>>,
+}
+
+impl Crew {
+    /// `first` es una respuesta ya abierta con el tramo que le corresponde.
+    fn hire(&mut self, id: usize, first: Option<(Response, Arc<Lease>)>) {
+        let (shared, tx, stop) = (self.shared.clone(), self.tx.clone(), self.stop.clone());
+        self.set.spawn(async move {
+            shared.progress.connections.fetch_add(1, Ordering::Relaxed);
+            let result = tokio::select! {
+                () = stop.cancelled() => Err(Error::Cancelled),
+                r = shared.work(id, first, &tx) => r,
+            };
+            shared.progress.connections.fetch_sub(1, Ordering::Relaxed);
+            result
+        });
+    }
+
+    fn resize(&mut self, step: &Step) {
+        let (Step::Grow(wanted) | Step::Shrink(wanted)) = *step else {
+            return;
+        };
+        let ids: Vec<usize> = {
+            let mut queue = self.shared.queue.lock();
+            let staying = queue.live.saturating_sub(queue.surplus);
+            queue.surplus = queue.live.saturating_sub(wanted);
+            let missing = wanted.saturating_sub(queue.live.max(staying));
+            (0..missing).map(|_| queue.join()).collect()
+        };
+        for id in ids {
+            self.hire(id, None);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn segmented(
     ctx: &EngineContext,
@@ -599,6 +802,7 @@ async fn segmented(
     info: &RemoteInfo,
     total: u64,
     state: PartState,
+    first: Option<(Response, u64)>,
     target: &Path,
     progress: &Arc<Progress>,
     cancel: &CancellationToken,
@@ -607,11 +811,13 @@ async fn segmented(
     let resuming = done.covered() > 0;
     let gaps = done.missing(total);
     progress.reset(done, Some(total));
+    progress.set_bottleneck(None);
     let file = open_part(target, Some(total), resuming)?;
     state.save(target)?;
 
-    let workers = if total > ctx.config.segment_threshold {
-        usize::from(ctx.config.connections.clamp(1, 32))
+    let parallel = total > ctx.config.segment_threshold;
+    let workers = if parallel {
+        usize::from(ctx.config.connections).clamp(1, MAX_CONNECTIONS)
     } else {
         1
     };
@@ -623,8 +829,9 @@ async fn segmented(
         validator: info.validator().map(str::to_owned),
         etag: info.etag.clone(),
         total,
-        queue: Mutex::new(Queue::new(&gaps, ctx.config.chunk_for(total), workers)),
+        queue: Mutex::new(Queue::new(gaps, ctx.config.chunk_size)),
         progress: progress.clone(),
+        refused: AtomicBool::new(false),
     });
     let (tx, handle) = spawn_writer(Writer {
         file,
@@ -632,30 +839,63 @@ async fn segmented(
         state: Some((target.to_owned(), state)),
     });
 
-    let stop = cancel.child_token();
-    let mut set = JoinSet::new();
-    for id in 0..workers {
-        let (shared, tx, stop) = (shared.clone(), tx.clone(), stop.clone());
-        set.spawn(async move {
-            shared.progress.connections.fetch_add(1, Ordering::Relaxed);
-            let result = tokio::select! {
-                () = stop.cancelled() => Err(Error::Cancelled),
-                r = shared.work(id, &tx) => r,
-            };
-            shared.progress.connections.fetch_sub(1, Ordering::Relaxed);
-            result
-        });
+    let mut crew = Crew {
+        shared: shared.clone(),
+        tx,
+        stop: cancel.child_token(),
+        set: JoinSet::new(),
+    };
+    let (ids, mut first) = {
+        let mut queue = shared.queue.lock();
+        // Todas cuentan desde el principio, o la primera creería estar sola.
+        let ids: Vec<usize> = (0..workers).map(|_| queue.join()).collect();
+        let first = first.and_then(|(response, len)| Some((response, queue.assign(0, len)?)));
+        (ids, first)
+    };
+    for id in ids {
+        crew.hire(id, first.take());
     }
-    drop(tx);
 
+    let mut pacer =
+        (parallel && ctx.config.auto_connections).then(|| Pacer::new(workers, Instant::now()));
+    let mut tick = tokio::time::interval(PACER_TICK);
     let mut failure = None;
-    while let Some(joined) = set.join_next().await {
-        let result = joined.unwrap_or_else(|e| Err(Error::Internal(e.to_string())));
-        if let Err(error) = result {
-            failure.get_or_insert(error);
-            stop.cancel();
+    loop {
+        tokio::select! {
+            joined = crew.set.join_next() => {
+                let Some(joined) = joined else { break };
+                let result = joined.unwrap_or_else(|e| Err(Error::Internal(e.to_string())));
+                if let Err(error) = result {
+                    failure.get_or_insert(error);
+                    crew.stop.cancel();
+                }
+            }
+            _ = tick.tick(), if failure.is_none() => {
+                if shared.refused.load(Ordering::Relaxed) {
+                    progress.set_bottleneck(Some(Bottleneck::Refused));
+                    pacer = None;
+                }
+                // Con un límite puesto por el usuario no hay nada que buscar.
+                let Some(pacer) = pacer.as_mut().filter(|_| !ctx.limiter.is_active()) else {
+                    continue;
+                };
+                let left = total.saturating_sub(progress.downloaded());
+                let step = pacer.tick(Instant::now(), progress.received(), left);
+                match step {
+                    Step::Keep if pacer.at_limit() => {
+                        progress.set_bottleneck(Some(Bottleneck::PerConnection));
+                    }
+                    Step::Keep => {}
+                    Step::Grow(_) => progress.set_bottleneck(None),
+                    Step::Shrink(_) => progress.set_bottleneck(Some(Bottleneck::Line)),
+                }
+                crew.resize(&step);
+            }
         }
     }
+    // Suelta el canal: es lo que indica al escritor que ya no llegará nada más.
+    drop(crew);
+
     let (hashed, sha256) = join_writer(handle).await?;
     match failure {
         Some(_) if cancel.is_cancelled() => Err(Error::Cancelled),
@@ -666,18 +906,30 @@ async fn segmented(
 }
 
 impl Segmented {
-    async fn work(&self, id: usize, tx: &mpsc::Sender<Piece>) -> Result<()> {
+    async fn work(
+        &self,
+        id: usize,
+        first: Option<(Response, Arc<Lease>)>,
+        tx: &mpsc::Sender<Piece>,
+    ) -> Result<()> {
+        let (mut opened, mut given) = first.unzip();
         loop {
-            let Some(lease) = self.queue.lock().next(id) else {
-                return Ok(());
+            let next = match given.take() {
+                Some(lease) => Next::Lease(lease),
+                None => self.queue.lock().next(id),
+            };
+            let lease = match next {
+                Next::Lease(lease) => lease,
+                Next::Done => return Ok(()),
+                Next::Wait => {
+                    tokio::time::sleep(IDLE_POLL).await;
+                    continue;
+                }
             };
             let mut attempt = 0;
             let mut last_pos = lease.bounds().0;
-            while {
-                let (pos, end) = lease.bounds();
-                pos < end
-            } {
-                let Err(fault) = self.fetch(&lease, tx).await else {
+            while lease.left() > 0 {
+                let Err(fault) = self.fetch(&lease, opened.take(), tx).await else {
                     continue;
                 };
                 // Si hubo avance, el contador de reintentos vuelve a empezar.
@@ -688,6 +940,7 @@ impl Segmented {
                 let (error, pause, limit) = match fault {
                     Fault::Fatal(error) => return Err(error),
                     Fault::Refused(error) => {
+                        self.refused.store(true, Ordering::Relaxed);
                         let others_continue = self.queue.lock().retire(id);
                         return if others_continue { Ok(()) } else { Err(error) };
                     }
@@ -695,6 +948,7 @@ impl Segmented {
                         // Un 429/503 con más conexiones vivas suele ser un tope
                         // de conexiones: insistir solo lo empeora.
                         let limit = if pause.is_some() {
+                            self.refused.store(true, Ordering::Relaxed);
                             2
                         } else {
                             self.ctx.config.max_retries
@@ -713,24 +967,52 @@ impl Segmented {
                     return Err(Error::Throttled);
                 }
                 let backoff = self.ctx.config.backoff(attempt);
-                tokio::time::sleep(pause.unwrap_or_default().max(backoff)).await;
+                tokio::select! {
+                    () = tokio::time::sleep(pause.unwrap_or_default().max(backoff)) => {}
+                    () = lease.taken.notified() => {}
+                }
             }
         }
     }
 
-    async fn fetch(&self, lease: &Lease, tx: &mpsc::Sender<Piece>) -> Result<(), Fault> {
-        let (start, end) = lease.bounds();
-        let target = self.current.lock().clone();
-        let mut request = http::request(&self.ctx.client, &self.origin, &target, &self.headers)
-            .header(RANGE, format!("bytes={start}-{}", end - 1));
-        if let Some(validator) = &self.validator {
-            request = request.header(IF_RANGE, validator);
-        }
-        let response = request.send().await?;
-        self.check(&response, start, &target)?;
+    /// Solo se puede interrumpir mientras espera a la red: entre reservar unos
+    /// bytes y entregarlos al escritor no, o quedaría un hueco.
+    async fn fetch(
+        &self,
+        lease: &Lease,
+        opened: Option<Response>,
+        tx: &mpsc::Sender<Piece>,
+    ) -> Result<(), Fault> {
+        let response = match opened {
+            Some(response) => response,
+            None => {
+                let (start, end) = lease.bounds();
+                if start >= end {
+                    return Ok(());
+                }
+                let target = self.current.lock().clone();
+                let mut request =
+                    http::request(&self.ctx.client, &self.origin, &target, &self.headers)
+                        .header(RANGE, format!("bytes={start}-{}", end - 1));
+                if let Some(validator) = &self.validator {
+                    request = request.header(IF_RANGE, validator);
+                }
+                let response = tokio::select! {
+                    response = request.send() => response?,
+                    () = lease.taken.notified() => return Ok(()),
+                };
+                self.check(&response, start, &target)?;
+                response
+            }
+        };
 
         let mut body = response.bytes_stream();
-        while let Some(data) = body.next().await {
+        loop {
+            let data = tokio::select! {
+                data = body.next() => data,
+                () = lease.taken.notified() => return Ok(()),
+            };
+            let Some(data) = data else { break };
             let mut data = data?;
             let (offset, taken) = lease.claim(data.len() as u64);
             if taken == 0 {
@@ -743,8 +1025,7 @@ impl Segmented {
                 return Err(Fault::Fatal(Error::Incomplete));
             }
         }
-        let (pos, end) = lease.bounds();
-        if pos < end {
+        if lease.left() > 0 {
             return Err(Fault::Retry(Error::Incomplete, None));
         }
         Ok(())
@@ -802,24 +1083,48 @@ impl Segmented {
 mod tests {
     use super::*;
 
+    fn lease(next: Next) -> Arc<Lease> {
+        match next {
+            Next::Lease(lease) => lease,
+            _ => panic!("sin tramo"),
+        }
+    }
+
+    fn queue(total: u64, chunk: Option<u64>, workers: usize) -> Queue {
+        let mut queue = Queue::new(vec![(0, total)], chunk);
+        for _ in 0..workers {
+            queue.join();
+        }
+        queue
+    }
+
     #[test]
     fn idle_connection_splits_the_slowest_lease() {
-        let mut queue = Queue::new(&[(0, 4 * MIB)], 4 * MIB, 2);
-        let slow = queue.next(0).unwrap();
+        let mut queue = queue(4 * MIB, Some(4 * MIB), 2);
+        let slow = lease(queue.next(0));
         slow.claim(MIB);
-        let stolen = queue.next(1).unwrap();
+        let stolen = lease(queue.next(1));
         assert_eq!(slow.bounds(), (MIB, 2 * MIB + MIB / 2));
         assert_eq!(stolen.bounds(), (2 * MIB + MIB / 2, 4 * MIB));
     }
 
     #[test]
     fn last_connection_cannot_retire() {
-        let mut queue = Queue::new(&[(0, 3 * MIB)], MIB, 2);
+        let mut queue = queue(3 * MIB, Some(MIB), 2);
         queue.next(0);
         queue.next(1);
         assert!(queue.retire(1));
         assert_eq!(queue.pending.front(), Some(&(MIB, 2 * MIB)));
         assert!(!queue.retire(0));
+    }
+
+    #[test]
+    fn faster_connections_get_bigger_leases() {
+        let queue = queue(4096 * MIB, None, 8);
+        assert_eq!(queue.share(0.0), FIRST_REQUEST);
+        assert_eq!(queue.share(1000.0), MIB);
+        assert_eq!(queue.share(3.0 * MIB as f64), 6 * MIB);
+        assert_eq!(queue.share(1e9), MAX_LEASE);
     }
 
     #[test]

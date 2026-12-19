@@ -15,6 +15,13 @@ pub struct Server {
     pub ranges: AtomicBool,
     /// Bytes por segundo de cada conexión; 0 es sin límite.
     pub rate: AtomicU64,
+    /// Bytes por segundo entre todas las conexiones, como una línea real; 0 es sin límite.
+    pub line: AtomicU64,
+    line_slot: Mutex<Instant>,
+    /// Milisegundos que tarda en llegar cada respuesta.
+    pub latency: AtomicU64,
+    /// Cuántas respuestas de datos dejar colgadas a los 64 KB.
+    pub stall: AtomicUsize,
     /// Cuántas peticiones de datos contestar con 503 + `Retry-After: 1`.
     pub reject: AtomicUsize,
     /// Cuántas respuestas de datos cortar a mitad.
@@ -51,6 +58,10 @@ impl Server {
             etag: Mutex::new("\"v1\"".into()),
             ranges: AtomicBool::new(true),
             rate: AtomicU64::new(0),
+            line: AtomicU64::new(0),
+            line_slot: Mutex::new(Instant::now()),
+            latency: AtomicU64::new(0),
+            stall: AtomicUsize::new(0),
             reject: AtomicUsize::new(0),
             cut: AtomicUsize::new(0),
             max_parallel: AtomicUsize::new(usize::MAX),
@@ -101,6 +112,10 @@ impl Server {
                     .then(|| value.trim().to_string())
             })
         };
+        let latency = self.latency.load(Ordering::Relaxed);
+        if latency > 0 {
+            tokio::time::sleep(Duration::from_millis(latency)).await;
+        }
         let path = head.split(' ').nth(1).unwrap_or("/");
         if let Some(to) = path.strip_prefix("/redirect/") {
             let reply =
@@ -148,6 +163,13 @@ impl Server {
             end - start
         );
         socket.write_all(reply.as_bytes()).await?;
+        // La que empieza el archivo no: se prueba una que se atasca a mitad.
+        if start > 0 && take(&self.stall) {
+            self.send(socket, &body[start..end.min(start + 65_536)])
+                .await?;
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            return Ok(false);
+        }
         let cut = !is_probe && take(&self.cut);
         let stop = if cut { start + (end - start) / 2 } else { end };
         self.send(socket, &body[start..stop]).await?;
@@ -156,10 +178,24 @@ impl Server {
 
     async fn send(&self, socket: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
         let rate = self.rate.load(Ordering::Relaxed);
-        let piece = if rate == 0 { 256 * 1024 } else { 16 * 1024 };
+        let line = self.line.load(Ordering::Relaxed);
+        let piece = if rate == 0 && line == 0 {
+            256 * 1024
+        } else {
+            16 * 1024
+        };
         let begin = Instant::now();
         let mut sent = 0u64;
         for part in data.chunks(piece) {
+            if line > 0 {
+                let slot = {
+                    let mut next = self.line_slot.lock().unwrap();
+                    let slot = (*next).max(Instant::now() - Duration::from_millis(20));
+                    *next = slot + Duration::from_secs_f64(part.len() as f64 / line as f64);
+                    slot
+                };
+                tokio::time::sleep_until(slot).await;
+            }
             socket.write_all(part).await?;
             sent += part.len() as u64;
             self.served.fetch_add(part.len() as u64, Ordering::Relaxed);

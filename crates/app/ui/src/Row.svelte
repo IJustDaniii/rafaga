@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type CheckId, type Download, type Level, type Outcome } from "./api";
+  import { api, type Bottleneck, type CheckId, type Download, type Level, type Outcome } from "./api";
   import { bytes, duration } from "./format";
   import Icon from "./Icon.svelte";
   import Strips from "./Strips.svelte";
@@ -36,6 +36,13 @@
     danger: { icon: "close", text: "Peligro" },
   };
 
+  const BOTTLENECKS: Record<Bottleneck, string> = {
+    line: "Al máximo de tu línea o del servidor",
+    perConnection: "El servidor limita cada conexión",
+    refused: "El servidor no admite más conexiones",
+    singleConnection: "El servidor no deja descargar por partes",
+  };
+
   let expanded = $state(false);
 
   const analysis = $derived(item.annotation);
@@ -63,6 +70,7 @@
         const parts = [size];
         if (item.speed) parts.push(`${bytes(item.speed)}/s`);
         if (item.etaSeconds !== null) parts.push(`quedan ${duration(item.etaSeconds)}`);
+        if (item.connections > 1) parts.push(`${item.connections} conexiones`);
         return parts.join(" · ");
       }
       case "finished":
@@ -144,6 +152,9 @@
 
   <div class="status">
     <span class={{ red: item.status === "failed" }}>{status}</span>
+    {#if item.status === "downloading" && item.bottleneck}
+      <span>{BOTTLENECKS[item.bottleneck]}</span>
+    {/if}
     {#if item.status === "finished"}
       {#if settled}
         <button

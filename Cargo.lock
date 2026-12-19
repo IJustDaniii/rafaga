@@ -3648,7 +3648,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rafaga"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "parking_lot 0.13.0",
  "rafaga-core",
@@ -3670,7 +3670,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3707,7 +3707,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-scanner"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "infer",
  "keyring",

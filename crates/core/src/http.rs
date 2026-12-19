@@ -151,36 +151,42 @@ pub fn parse_url(raw: &str) -> Result<Url> {
 /// Se usa `GET` con `Range` y no `HEAD` porque muchos servidores y enlaces
 /// firmados rechazan `HEAD`, y porque demuestra que los rangos funcionan.
 pub async fn probe(client: &Client, url: &Url, headers: &RequestHeaders) -> Result<RemoteInfo> {
-    Ok(probe_open(client, url, headers).await?.0)
+    let (info, response) = open(client, url, headers, 1).await.map_err(|(e, _)| e)?;
+    if response.status() == StatusCode::PARTIAL_CONTENT && response.content_length() == Some(1) {
+        // Leer ese byte deja la conexión libre para la descarga que vendrá.
+        let _ = response.bytes().await;
+    }
+    Ok(info)
 }
 
-/// Como [`probe`], pero conserva la respuesta abierta si el servidor mandó el
-/// archivo entero, para no pedirlo dos veces.
-pub async fn probe_open(
+/// Pide los primeros `len` bytes: la misma respuesta informa del archivo y
+/// empieza a traerlo. Los errores incluyen la espera que pida el servidor.
+pub async fn open(
     client: &Client,
     url: &Url,
     headers: &RequestHeaders,
-) -> Result<(RemoteInfo, Option<Response>)> {
+    len: u64,
+) -> Result<(RemoteInfo, Response), (Error, Option<Duration>)> {
     let response = client
         .get(url.clone())
         .headers(headers.for_target(url, url))
-        .header(RANGE, "bytes=0-0")
+        .header(RANGE, format!("bytes=0-{}", len.max(1) - 1))
         .send()
-        .await?;
+        .await
+        .map_err(|e| (e.into(), None))?;
     let status = response.status();
     let map = response.headers();
     let content_range = map.get(CONTENT_RANGE).and_then(|v| v.to_str().ok());
     let (size, accepts_ranges) = match status {
         StatusCode::PARTIAL_CONTENT => {
-            let total = content_range
-                .and_then(parse_content_range)
-                .and_then(|r| r.total);
+            let range = content_range.and_then(parse_content_range);
+            let total = range.filter(|r| r.start == 0).and_then(|r| r.total);
             (total, total.is_some())
         }
         // Un archivo vacío no puede servir el byte 0.
         StatusCode::RANGE_NOT_SATISFIABLE if content_range == Some("bytes */0") => (Some(0), false),
         _ if status.is_success() => (response.content_length(), false),
-        _ => return Err(Error::Status(status.as_u16())),
+        _ => return Err((Error::Status(status.as_u16()), retry_after(map))),
     };
     let text = |name| {
         map.get(name)
@@ -202,8 +208,7 @@ pub async fn probe_open(
         last_modified: text(LAST_MODIFIED),
         content_type,
     };
-    let whole = (status == StatusCode::OK).then_some(response);
-    Ok((info, whole))
+    Ok((info, response))
 }
 
 pub fn request(

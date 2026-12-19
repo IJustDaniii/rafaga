@@ -61,6 +61,7 @@ cargo test --workspace
 node --test scripts/extension.test.mjs
 cargo test -p rafaga-scanner --test eicar -- --ignored   # Defender avisará: es el archivo de prueba EICAR
 cargo run --release -p rafaga-core --example banco       # benchmark
+cargo run --release -p rafaga-core --example escenarios  # situaciones reales simuladas
 ```
 
 ## Arquitectura
@@ -81,8 +82,11 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 
 - **Solo HTTP/1.1.** HTTP/2 mete todas las peticiones en una conexión, y el servidor
   que limita por conexión las limitaría juntas.
-- **Trozos en cola.** Cada conexión pide el siguiente al acabar; al final, las libres
-  parten el trozo más atrasado. Si el servidor rechaza conexiones, se usan menos.
+- **Conexiones automáticas.** Empieza con 8 y abre hasta 32 mientras acelere; si no
+  mejora, vuelve atrás. Si el servidor rechaza conexiones, se usan menos.
+- **Trozos a medida.** Cada conexión recibe unos dos segundos de trabajo según lo
+  rápida que sea. Al final, las libres parten el trozo más atrasado, y si una se queda
+  parada se vuelve a pedir lo suyo.
 - **Reanudar es seguro.** Se exige el mismo ETag o Last-Modified. Si cambió, se avisa
   y se empieza de cero.
 - **Ninguna descarga se pierde.** El navegador no cancela la suya hasta que Ráfaga

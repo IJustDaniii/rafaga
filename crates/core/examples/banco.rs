@@ -47,6 +47,7 @@ async fn scenario(
         let dir = tempfile::tempdir()?;
         let config = EngineConfig {
             connections,
+            auto_connections: false,
             ..Default::default()
         };
         let ctx = EngineContext {

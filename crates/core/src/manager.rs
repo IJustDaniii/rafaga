@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{self, Destination, EngineConfig, EngineContext, EngineEvent, Job, Progress};
+use crate::engine::{
+    self, Bottleneck, Destination, EngineConfig, EngineContext, EngineEvent, Job, Progress,
+};
 use crate::error::{Error, Result};
 use crate::filename::Category;
 use crate::http::{self, RemoteInfo, RequestHeaders};
@@ -26,8 +28,9 @@ const BUCKETS: usize = 80;
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub download_dir: PathBuf,
-    /// Conexiones por descarga, de 1 a 32.
+    /// Conexiones por descarga, de 1 a 32, si no son automáticas.
     pub connections: u8,
+    pub auto_connections: bool,
     pub max_concurrent: usize,
     /// Bytes por segundo entre todas las descargas; 0 es sin límite.
     pub speed_limit: u64,
@@ -40,6 +43,7 @@ impl Default for Settings {
         Self {
             download_dir: PathBuf::from("."),
             connections: 8,
+            auto_connections: true,
             max_concurrent: 3,
             speed_limit: 0,
             segment_threshold: EngineConfig::default().segment_threshold,
@@ -91,6 +95,8 @@ pub struct Download {
     pub eta_seconds: Option<u64>,
     #[serde(skip_deserializing, default)]
     pub connections: usize,
+    #[serde(skip_deserializing, default)]
+    pub bottleneck: Option<Bottleneck>,
     /// Porcentaje completado de cada parte del archivo, en orden.
     #[serde(default)]
     pub segments: Vec<u8>,
@@ -268,6 +274,7 @@ impl Manager {
                 speed: 0,
                 eta_seconds: None,
                 connections: 0,
+                bottleneck: None,
                 segments: Vec::new(),
                 resumable: false,
                 error: None,
@@ -481,7 +488,12 @@ impl Manager {
                     target: item.download.path.clone(),
                 };
                 let config = EngineConfig {
-                    connections: settings.connections,
+                    connections: if settings.auto_connections {
+                        self.shared.config.connections
+                    } else {
+                        settings.connections
+                    },
+                    auto_connections: settings.auto_connections,
                     segment_threshold: settings.segment_threshold,
                     ..self.shared.config.clone()
                 };
@@ -561,6 +573,7 @@ impl Manager {
             d.eta_seconds = None;
             refresh(d, progress);
             d.connections = 0;
+            d.bottleneck = None;
             let finished = match result {
                 Ok(done) => {
                     d.status = Status::Finished;
@@ -634,6 +647,7 @@ fn refresh(download: &mut Download, progress: &Progress) {
     download.total = progress.total().or(download.total);
     download.downloaded = progress.downloaded();
     download.connections = progress.connections();
+    download.bottleneck = progress.bottleneck();
     download.segments = progress.histogram(BUCKETS);
 }
 

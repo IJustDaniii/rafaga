@@ -105,11 +105,22 @@
     </div>
     <label class="row">
       <span>
-        Conexiones por descarga
-        <small>Más conexiones aceleran los servidores que limitan cada una</small>
+        Buscar la máxima velocidad
+        <small>Abre más conexiones, hasta 32, mientras la descarga se acelere</small>
       </span>
-      <input type="number" min="1" max="32" bind:value={prefs.downloads.connections} onchange={save} />
+      <input
+        type="checkbox"
+        role="switch"
+        bind:checked={prefs.downloads.autoConnections}
+        onchange={save}
+      />
     </label>
+    {#if !prefs.downloads.autoConnections}
+      <label class="row">
+        <span>Conexiones por descarga</span>
+        <input type="number" min="1" max="32" bind:value={prefs.downloads.connections} onchange={save} />
+      </label>
+    {/if}
     <label class="row">
       <span>Descargas a la vez</span>
       <input type="number" min="1" max="20" bind:value={prefs.downloads.maxConcurrent} onchange={save} />

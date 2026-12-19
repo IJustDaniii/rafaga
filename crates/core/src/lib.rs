@@ -9,12 +9,13 @@ mod filename;
 mod http;
 mod limiter;
 mod manager;
+mod pacer;
 mod ranges;
 mod secret;
 mod state;
 mod writer;
 
-pub use engine::{Completed, Destination, EngineConfig, Job, Progress};
+pub use engine::{Bottleneck, Completed, Destination, EngineConfig, Job, Progress};
 pub use error::{Error, Result};
 pub use filename::{sanitize_file_name, Category};
 pub use http::{build_client, probe, Expectation, RemoteInfo, RequestHeaders};

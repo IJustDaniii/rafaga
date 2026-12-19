@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -45,32 +46,67 @@ impl Writer {
             None => StreamHasher::new(REORDER_BUDGET),
         };
         let mut last_save = Instant::now();
+        let mut saving: Option<JoinHandle<Result<()>>> = None;
         while let Some(piece) = pieces.blocking_recv() {
             write_at(&self.file, piece.offset, &piece.data)?;
             let end = piece.offset + piece.data.len() as u64;
             self.progress.record(piece.offset, end);
             hasher.feed(piece, &self.file)?;
-            if last_save.elapsed() >= SAVE_EVERY {
-                self.save(&hasher)?;
+            if last_save.elapsed() >= SAVE_EVERY
+                && saving.as_ref().is_none_or(JoinHandle::is_finished)
+            {
+                // Aparte: vaciar al disco puede tardar y frenaría la descarga.
+                finish_saving(saving.take())?;
+                if let Some(snapshot) = self.snapshot(&hasher)? {
+                    saving = Some(std::thread::spawn(move || snapshot.save()));
+                }
                 last_save = Instant::now();
             }
         }
         hasher.advance(&self.file)?;
-        self.save(&hasher)?;
+        finish_saving(saving)?;
+        if let Some(snapshot) = self.snapshot(&hasher)? {
+            snapshot.save()?;
+        }
         Ok((hasher.pos, hasher.hex()))
     }
 
-    fn save(&mut self, hasher: &StreamHasher) -> Result<()> {
-        if let Some((target, state)) = &mut self.state {
-            // Primero los datos: el estado no debe prometer bytes que no llegaron al disco.
-            self.file.sync_data()?;
-            state.done = self.progress.done.lock().pairs();
-            state.hashed = hasher.pos;
-            state.hash_state = STANDARD.encode(hasher.hasher.serialize());
-            state.save(target)?;
-        }
-        Ok(())
+    /// Avance actual. Los bytes que cita ya se han escrito en el archivo.
+    fn snapshot(&mut self, hasher: &StreamHasher) -> Result<Option<Snapshot>> {
+        let Some((target, state)) = &mut self.state else {
+            return Ok(None);
+        };
+        state.done = self.progress.done.lock().pairs();
+        state.hashed = hasher.pos;
+        state.hash_state = STANDARD.encode(hasher.hasher.serialize());
+        Ok(Some(Snapshot {
+            file: self.file.try_clone()?,
+            target: target.clone(),
+            state: state.clone(),
+        }))
     }
+}
+
+struct Snapshot {
+    file: File,
+    target: PathBuf,
+    state: PartState,
+}
+
+impl Snapshot {
+    fn save(self) -> Result<()> {
+        // Primero los datos: el estado no debe prometer bytes que no llegaron al disco.
+        self.file.sync_data()?;
+        self.state.save(&self.target)
+    }
+}
+
+fn finish_saving(saving: Option<JoinHandle<Result<()>>>) -> Result<()> {
+    saving.map_or(Ok(()), |thread| {
+        thread
+            .join()
+            .map_err(|_| Error::Internal("falló el guardado del avance".into()))?
+    })
 }
 
 struct StreamHasher {

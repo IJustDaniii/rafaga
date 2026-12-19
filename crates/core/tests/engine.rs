@@ -21,6 +21,7 @@ const MIB: usize = 1024 * 1024;
 fn config(connections: u8) -> EngineConfig {
     EngineConfig {
         connections,
+        auto_connections: false,
         segment_threshold: MIB as u64,
         chunk_size: Some(MIB as u64),
         backoff_base: Duration::from_millis(20),
@@ -334,4 +335,52 @@ async fn empty_file() {
     let done = done.result.unwrap();
     assert_eq!(done.size, 0);
     assert_eq!(done.sha256, sha256(b""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_connection_does_not_hold_the_end() {
+    let data = sample(8 * MIB, 13);
+    let server = Server::start(data.clone()).await;
+    server.stall.store(2, Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let begin = Instant::now();
+    let done = download(&server, "a.bin", dir.path(), config(4), None, None)
+        .await
+        .result
+        .unwrap();
+    let elapsed = begin.elapsed();
+    assert!(elapsed < Duration::from_secs(8), "{elapsed:?}");
+    assert_eq!(done.sha256, sha256(&data));
+    assert_eq!(std::fs::read(done.path).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_more_connections_when_each_one_is_slow() {
+    let data = sample(24 * MIB, 14);
+    let server = Server::start(data.clone()).await;
+    server.rate.store(MIB as u64 / 2, Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let auto = EngineConfig {
+        auto_connections: true,
+        ..config(8)
+    };
+    let done = download(&server, "a.bin", dir.path(), auto, None, None)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(done.sha256, sha256(&data));
+    assert!(server.peak.load(Relaxed) > 8);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn small_files_take_a_single_request() {
+    let data = sample(MIB / 2, 15);
+    let server = Server::start(data.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let done = download(&server, "a.bin", dir.path(), config(8), None, None)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(done.sha256, sha256(&data));
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
