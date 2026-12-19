@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ráfaga</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="icons/48.png" width="24" height="24" alt="" />
+      <h1>Ráfaga</h1>
+      <input id="enabled" type="checkbox" role="switch" aria-label="Enviar descargas a Ráfaga" />
+    </header>
+    <p id="status" role="status">Comprobando la conexión…</p>
+
+    <div class="actions">
+      <button id="skip">Saltar la próxima descarga</button>
+      <button id="exclude" hidden></button>
+    </div>
+
+    <label>
+      Tamaño mínimo, en MB
+      <input id="minSize" type="number" min="0" step="1" />
+    </label>
+    <label>
+      Solo estos tipos
+      <input id="extensions" type="text" placeholder="Todos (o: zip, exe, mp4)" spellcheck="false" />
+    </label>
+    <label>
+      Dominios excluidos
+      <textarea id="excludedDomains" rows="3" placeholder="ejemplo.com" spellcheck="false"></textarea>
+    </label>
+  </body>
+</html>
