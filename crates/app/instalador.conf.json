@@ -1,0 +1,21 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "IJustDaniii",
+    "shortDescription": "Gestor de descargas",
+    "resources": {
+      "../../target/release/rafaga-host.exe": "rafaga-host.exe",
+      "../../rules/rafaga.yar": "rules/rafaga.yar",
+      "../../extension/": "extension/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Spanish"],
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "instalador.nsh"
+      }
+    }
+  }
+}

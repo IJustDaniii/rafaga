@@ -62,29 +62,34 @@ pub fn register(host: &Path) -> io::Result<Vec<&'static str>> {
     Ok(done)
 }
 
+/// Si la clave de ese navegador apunta a `manifest`, y no a otra copia de Ráfaga.
+fn points_to(user: &RegKey, browser: &str, manifest: &Path) -> bool {
+    user.open_subkey(host_key(browser))
+        .and_then(|key| key.get_value::<String, _>(""))
+        .is_ok_and(|path| Path::new(&path) == manifest)
+}
+
 /// Navegadores que apuntan ahora mismo a este `host`.
 pub fn registered(host: &Path) -> Vec<&'static str> {
     let expected = manifest_path(host);
     let user = RegKey::predef(HKEY_CURRENT_USER);
     BROWSERS
         .iter()
-        .filter(|(_, key, _)| {
-            expected.is_file()
-                && user
-                    .open_subkey(host_key(key))
-                    .and_then(|k| k.get_value::<String, _>(""))
-                    .is_ok_and(|path| Path::new(&path) == expected)
-        })
+        .filter(|(_, key, _)| expected.is_file() && points_to(&user, key, &expected))
         .map(|(name, ..)| *name)
         .collect()
 }
 
+/// Quita solo lo que apunta a este `host`: puede haber otra copia instalada.
 pub fn unregister(host: &Path) -> io::Result<()> {
+    let manifest = manifest_path(host);
     let user = RegKey::predef(HKEY_CURRENT_USER);
     for (_, key, _) in BROWSERS {
-        ignore_missing(user.delete_subkey(host_key(key)))?;
+        if points_to(&user, key, &manifest) {
+            ignore_missing(user.delete_subkey(host_key(key)))?;
+        }
     }
-    ignore_missing(std::fs::remove_file(manifest_path(host)))
+    ignore_missing(std::fs::remove_file(manifest))
 }
 
 fn ignore_missing(result: io::Result<()>) -> io::Result<()> {

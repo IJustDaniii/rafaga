@@ -3,6 +3,14 @@
 Gestor de descargas para Windows: rápido, sin anuncios ni telemetría, y con un
 análisis de seguridad de cada archivo. Hecho en Rust, con ventana Tauri 2 y Svelte.
 
+## Instalar
+
+Descarga `Rafaga-<versión>-instalador.exe` de *Releases* y ábrelo. Se instala solo
+para tu usuario, sin administrador, y conecta los navegadores. No está firmado, así
+que SmartScreen puede avisar. Después carga la extensión, como se explica abajo.
+
+Al actualizar se sustituye `rules\rafaga.yar`: guarda tus reglas en otro archivo `.yar`.
+
 ## Uso
 
 - **Descargar:** pega uno o varios enlaces con Ctrl+V y pulsa *Descargar*. El botón
@@ -18,7 +26,8 @@ análisis de seguridad de cada archivo. Hecho en Rust, con ventana Tauri 2 y Sve
 ### Extensión
 
 1. Abre `chrome://extensions` (o `edge://extensions`) y activa *Modo de desarrollador*.
-2. *Cargar descomprimida* → `C:\AppsClaude\Extensiones\Rafaga`.
+2. *Cargar descomprimida* → `%LOCALAPPDATA%\Ráfaga\extension` (pega la ruta en la barra
+   del explorador). Con `instalar.ps1`, la carpeta es `C:\AppsClaude\Extensiones\Rafaga`.
 
 Sirve para Helium, Chrome, Edge, Brave, Vivaldi, Opera y Chromium. Para que una
 descarga concreta se quede en el navegador: *Saltar la próxima descarga* en la
@@ -40,6 +49,7 @@ Hace falta Rust, Node 20 o posterior y las Build Tools de Visual Studio.
 ```powershell
 .\scripts\instalar.ps1 -Compilar   # compila, instala y conecta los navegadores
 .\scripts\instalar.ps1 -Quitar     # deshace el registro y el acceso directo
+.\scripts\publicar.ps1             # genera el instalador y la extensión en dist\
 ```
 
 Desarrollo y comprobaciones:
