@@ -9,8 +9,13 @@ extensión Chromium. El uso, la arquitectura y las decisiones están en `README.
 
 ## Estado (20-12-2026)
 
+- 1.2.1: actualizador de la extensión (`crates/app/src/extension.rs`). La app lleva dentro la
+  extensión (`include_bytes!`), lee en las preferencias de los navegadores dónde la tienen cargada,
+  avisa en amarillo y la sustituye con un botón; `extension/background.js` se recarga sola
+  (alarma de 1 min que compara el manifiesto del disco con el cargado). Al añadir o quitar un
+  archivo de `extension/`, actualiza `FILES` (una prueba lo vigila) y sube la versión del manifiesto.
 - 1.2.0: sección «Enviar» (`crates/share`, diseño en `docs/enviar.md`) y búsqueda de
-  actualizaciones (`crates/app/src/update.rs`). Publicada en GitHub como release v1.2.0.
+  actualizaciones (`crates/app/src/update.rs`). Release v1.2.0.
 - Idea pendiente, sin encargar: si un servidor rechaza conexiones, volver a probar de una
   en una en vez de rendirse (`refused` en `crates/core/src/engine.rs`).
 - Falta la prueba real entre dos casas (NAT, intermediario): la hacen Dani y su amigo.
@@ -42,6 +47,9 @@ Las carreras entre conexiones solo fallan a veces: repite las pruebas del motor 
   `Get-Process Rafaga | select Id, Path` y cierra solo lo que hayas abierto tú.
 - Desde las herramientas de Claude, los cambios en HKCU y en `%LOCALAPPDATA%` van a una copia
   privada. Para instalar de verdad, ejecuta el script en la terminal de Dani.
+- Probar el autorrecargado de la extensión: Edge o Chrome con `--user-data-dir` temporal,
+  `--disable-features=DisableLoadExtensionCommandLineSwitch --load-extension=<copia>` y CDP
+  (`Extensions.loadUnpacked` no vale: el navegador la descarga al recargarse). Mata solo lo tuyo.
 - La prueba EICAR (`--ignored`) hace saltar un aviso de Defender: avisa a Dani antes.
 
 ## Reglas del proyecto

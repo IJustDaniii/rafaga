@@ -72,6 +72,17 @@ extensión, o clic derecho en el enlace → *Descargar con el navegador, sin Rá
 Si otro gestor (IDM, por ejemplo) intercepta descargas en el mismo navegador,
 desactiva su extensión o la de Ráfaga: las dos compiten por la misma descarga.
 
+#### Actualizar la extensión
+
+La aplicación lleva dentro la extensión de su misma versión. Cada 5 minutos (y al abrir)
+lee, en las preferencias de Chrome, Edge, Brave, Helium, Vivaldi, Opera y demás, la carpeta
+donde cada navegador tiene cargada la extensión y compara su versión con la que lleva. Si la
+del navegador es más antigua, aparece una franja amarilla con **Actualizar extensión**: copia
+los archivos nuevos en esa carpeta (solo en la que anota el navegador, nunca en otra) y la
+extensión se recarga sola en menos de un minuto. Si la tuya es anterior a la 1.2.1, esa
+primera vez hay que pulsar *Recargar* en la página de extensiones del navegador, porque la
+versión antigua aún no sabe recargarse.
+
 ### VirusTotal
 
 Es opcional. Crea una cuenta gratuita en virustotal.com, copia tu clave de API y

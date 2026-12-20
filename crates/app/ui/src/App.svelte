@@ -2,7 +2,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount, tick } from "svelte";
-  import { api, type Download, type Prefs, type ShareState, type Transfer, type UpdateInfo } from "./api";
+  import { api, type Download, type Prefs, type ShareState, type Transfer, type UpdateInfo, type ExtensionStatus } from "./api";
   import Ask, { type Question } from "./Ask.svelte";
   import { bytes, folderName, links } from "./format";
   import Icon from "./Icon.svelte";
@@ -23,6 +23,11 @@
   let share = $state<ShareState>({ name: "", contacts: [], transfers: [], running: false });
   let update = $state<UpdateInfo | null>(null);
   let version = $state("");
+  let extension = $state<ExtensionStatus | null>(null);
+  let extensionBusy = $state(false);
+  let extensionNote = $state("");
+
+  const staleExtensions = $derived(extension?.folders.filter((f) => f.outdated) ?? []);
 
   const speed = $derived(items.reduce((sum, item) => sum + item.speed, 0));
   const finished = $derived(items.some((item) => item.status === "finished"));
@@ -42,6 +47,29 @@
 
   async function reload() {
     items = await api.list();
+  }
+
+  async function checkExtension() {
+    try {
+      extension = await api.extensionStatus();
+    } catch {
+      // Sin ver los navegadores no hay aviso que dar.
+    }
+  }
+
+  async function updateExtension() {
+    extensionBusy = true;
+    problem = "";
+    try {
+      extension = await api.extensionUpdate();
+      extensionNote =
+        "Extensión actualizada. El navegador la recarga sola en menos de un minuto. " +
+        "Si venías de una versión muy antigua, pulsa «Recargar» en la página de extensiones del navegador.";
+    } catch (error) {
+      fail(error);
+    } finally {
+      extensionBusy = false;
+    }
   }
 
   async function reloadShare() {
@@ -82,8 +110,13 @@
         reloadShare(),
       ]);
       field?.focus();
+      void checkExtension();
     }, fail);
-    return () => void unlisten.then((stops) => stops.forEach((stop) => stop()));
+    const timer = setInterval(() => void checkExtension(), 5 * 60 * 1000);
+    return () => {
+      clearInterval(timer);
+      void unlisten.then((stops) => stops.forEach((stop) => stop()));
+    };
   });
 
   async function add(event: SubmitEvent) {
@@ -194,6 +227,25 @@
     <div class="update" role="status">
       <span>Hay una versión nueva: <strong>{update.latest}</strong> (tienes la {update.current})</span>
       <button class="link" onclick={() => act(api.openUpdate())}>Ver y descargar</button>
+    </div>
+  {/if}
+  {#if staleExtensions.length}
+    <div class="update" role="status">
+      <span>
+        La extensión del navegador ({staleExtensions
+          .flatMap((f) => f.browsers)
+          .filter((b, i, all) => all.indexOf(b) === i)
+          .join(", ")}) está desactualizada: <strong>{staleExtensions[0].version ?? "?"}</strong> →
+        <strong>{extension?.bundled}</strong>
+      </span>
+      <button class="link" disabled={extensionBusy} onclick={updateExtension}>
+        {extensionBusy ? "Actualizando…" : "Actualizar extensión"}
+      </button>
+    </div>
+  {:else if extensionNote}
+    <div class="update" role="status">
+      <span>{extensionNote}</span>
+      <button class="link" onclick={() => (extensionNote = "")}>Entendido</button>
     </div>
   {/if}
   {#if problem}

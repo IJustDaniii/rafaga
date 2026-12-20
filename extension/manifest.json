@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Ráfaga",
-  "version": "1.0.0",
+  "version": "1.2.1",
   "description": "Envía las descargas del navegador a Ráfaga.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqEvtmPV3l16DD5Ght4hEftEknQgnAZ8y6njD0pBnC412UiRoPR69dimgXYIwtsjzqdh/VJzZr2Uara6JaDqkV+k21de2AJQSzYnBd/V2fUBsDd+XyL2VJMpn04J+yuj40L3ImR1HPKNPrsyShKIB02gOR1xXGTQWmgLN5Im3uNPZ1IHFP7GbmHvE4/MKLcLZDYwld7xmNM7OZLB2NzewdqWk2OukisnKJ2w2PrZYCVGyeVDMZLigb7C5zMZjfnzgndNRWVdd8g5tkyVBiJYasp82ti+b0P1Xfq5cNEzFP5xRPDNJ0a91igVsutn8qofQ/4Y5RyB4iSdtdN+uJH20pQIDAQAB",
   "minimum_chrome_version": "116",
-  "permissions": ["downloads", "cookies", "nativeMessaging", "storage", "contextMenus"],
+  "permissions": ["downloads", "cookies", "nativeMessaging", "storage", "contextMenus", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Ráfaga" },

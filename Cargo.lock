@@ -4790,7 +4790,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rafaga"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "keyring",
  "parking_lot 0.13.0",
@@ -4805,6 +4805,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4815,7 +4816,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4839,7 +4840,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-host"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4852,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-scanner"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "infer",
  "keyring",
@@ -4874,7 +4875,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-share"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.23.1",
  "fastrand",

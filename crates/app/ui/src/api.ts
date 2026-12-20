@@ -110,6 +110,18 @@ export interface UpdateInfo {
   url: string;
 }
 
+export interface ExtensionFolder {
+  path: string;
+  browsers: string[];
+  version: string | null;
+  outdated: boolean;
+}
+
+export interface ExtensionStatus {
+  bundled: string;
+  folders: ExtensionFolder[];
+}
+
 export const api = {
   list: () => invoke<Download[]>("list"),
   add: (url: string, dir: string | null) => invoke<Download>("add", { url, dir }),
@@ -134,6 +146,8 @@ export const api = {
   updateStatus: () => invoke<UpdateInfo | null>("update_status"),
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
   openUpdate: () => invoke("open_update"),
+  extensionStatus: () => invoke<ExtensionStatus>("extension_status"),
+  extensionUpdate: () => invoke<ExtensionStatus>("extension_update"),
   hasGithubToken: () => invoke<boolean>("has_github_token"),
   setGithubToken: (token: string) => invoke("set_github_token", { token }),
   shareState: () => invoke<ShareState>("share_state"),

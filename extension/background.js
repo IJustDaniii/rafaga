@@ -5,6 +5,9 @@ const HOST = "com.rafaga.descargas";
 /** Margen para saltarse la siguiente descarga desde la ventana de la extensión. */
 const SKIP_FOR = 60_000;
 
+/** Descargas que se están entregando ahora: no se recarga la extensión a mitad. */
+let busy = 0;
+
 const baseName = (path) => (path ?? "").split(/[\\/]/).pop();
 
 async function send(message) {
@@ -49,6 +52,15 @@ async function badge(text = "", title = "Ráfaga") {
  * como si nada: nunca se pierde una descarga.
  */
 async function handOver(item) {
+  busy += 1;
+  try {
+    await handOverNow(item);
+  } finally {
+    busy -= 1;
+  }
+}
+
+async function handOverNow(item) {
   // Las ventanas de incógnito no se mezclan con la aplicación.
   if (item.incognito || item.state !== "in_progress") return;
   const settings = await load();
@@ -129,4 +141,26 @@ chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     return true;
   }
   return false;
+});
+
+/**
+ * La aplicación sustituye los archivos de esta carpeta cuando hay una versión nueva.
+ * El navegador no lo nota solo: se compara el manifiesto del disco con el cargado
+ * y, si difieren, la extensión se recarga a sí misma.
+ */
+async function reloadIfUpdated() {
+  if (busy > 0) return;
+  try {
+    const response = await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" });
+    const onDisk = await response.json();
+    if (onDisk.version !== chrome.runtime.getManifest().version) chrome.runtime.reload();
+  } catch {
+    // Sin lectura no hay nada que comparar: se prueba en el siguiente aviso.
+  }
+}
+
+// Se crea en cada arranque del proceso; con el mismo nombre sustituye al anterior.
+chrome.alarms.create("version", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "version") void reloadIfUpdated();
 });

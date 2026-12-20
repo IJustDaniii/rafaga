@@ -28,6 +28,8 @@ pub enum Error {
     Share(#[from] rafaga_share::Error),
     #[error(transparent)]
     Update(#[from] crate::update::Error),
+    #[error(transparent)]
+    Extension(#[from] crate::extension::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("El archivo ya no está en su carpeta")]
@@ -74,6 +76,8 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         update_status,
         check_update,
         open_update,
+        extension_status,
+        extension_update,
         has_github_token,
         set_github_token,
         share_state,
@@ -248,6 +252,18 @@ async fn check_update(handle: AppHandle, app: AppState<'_>) -> Reply<crate::upda
 fn open_update(app: AppState) -> Reply {
     let url = app.update.lock().as_ref().map(|u| u.url.clone());
     Ok(shell::open(url.ok_or(Error::Missing)?)?)
+}
+
+/// Dónde tienen los navegadores la extensión y si está al día.
+#[tauri::command]
+async fn extension_status() -> Reply<crate::extension::Status> {
+    Ok(crate::extension::status().await?)
+}
+
+/// Pone al día la extensión en las carpetas que anotan los navegadores.
+#[tauri::command]
+async fn extension_update() -> Reply<crate::extension::Status> {
+    Ok(crate::extension::update().await?)
 }
 
 #[tauri::command]

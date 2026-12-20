@@ -153,7 +153,7 @@ fn info(tag: &str, page: &str) -> Result<UpdateInfo, Error> {
 }
 
 /// `v1.2.10-beta` → (1, 2, 10). Lo que sigue al número se ignora.
-fn version_of(text: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn version_of(text: &str) -> Option<(u64, u64, u64)> {
     let text = text.trim().trim_start_matches(['v', 'V']);
     let core = text.split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());

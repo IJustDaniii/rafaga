@@ -2,6 +2,7 @@
 
 mod commands;
 mod enviar;
+mod extension;
 mod pipe;
 mod prefs;
 mod security;
