@@ -299,6 +299,53 @@ impl Manager {
         Ok(download)
     }
 
+    /// Límite de velocidad compartido, para otros usos del ancho de banda.
+    pub fn limiter(&self) -> Arc<RateLimiter> {
+        self.shared.limiter.clone()
+    }
+
+    /// Añade a la lista un archivo que ya está en disco y verificado (por ejemplo,
+    /// uno recibido de un amigo). El llamante lo analiza como cualquier descarga.
+    pub fn adopt(&self, path: PathBuf, size: u64, sha256: String, source: &str) -> Download {
+        let download = {
+            let mut inner = self.shared.inner.lock();
+            let id = inner.next_id;
+            inner.next_id += 1;
+            let download = Download {
+                id,
+                url: format!("rafaga-envio:{source}"),
+                file_name: file_name(&path),
+                path: Some(path),
+                status: Status::Finished,
+                total: Some(size),
+                downloaded: size,
+                speed: 0,
+                eta_seconds: None,
+                connections: 0,
+                bottleneck: None,
+                segments: Vec::new(),
+                resumable: false,
+                error: None,
+                warning: None,
+                sha256: Some(sha256),
+                created_at: now(),
+                finished_at: Some(now()),
+                annotation: None,
+            };
+            inner.items.push(Item {
+                download: download.clone(),
+                headers: RequestHeaders::default(),
+                dir: None,
+                file_name: None,
+                running: None,
+            });
+            download
+        };
+        self.emit(Event::Finished(download.clone()));
+        self.save();
+        download
+    }
+
     pub fn pause(&self, id: u64) -> Result<()> {
         self.edit(id, |item| match &mut item.running {
             Some(running) => {

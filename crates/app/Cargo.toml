@@ -19,6 +19,9 @@ tauri-build = "2"
 rafaga-core = { path = "../core" }
 rafaga-scanner = { path = "../scanner" }
 rafaga-host = { path = "../native-host" }
+rafaga-share = { path = "../share" }
+keyring = { version = "3", features = ["windows-native"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json", "system-proxy"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"

@@ -61,6 +61,53 @@ export interface Prefs {
   };
   runInBackground: boolean;
   showOnBrowserDownload: boolean;
+  checkUpdates: boolean;
+}
+
+export type Phase =
+  | "offline"
+  | "awaiting"
+  | "pending"
+  | "active"
+  | "done"
+  | "rejected"
+  | "failed"
+  | "cancelled";
+
+export interface Transfer {
+  id: string;
+  direction: "out" | "in";
+  peer: string;
+  peerName: string;
+  name: string;
+  size: number;
+  done: number;
+  speed: number;
+  phase: Phase;
+  relay: boolean;
+  error: string | null;
+  created: number;
+  finished: number | null;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  connected: boolean;
+}
+
+export interface ShareState {
+  name: string;
+  contacts: Contact[];
+  transfers: Transfer[];
+  running: boolean;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  newer: boolean;
+  url: string;
 }
 
 export const api = {
@@ -83,4 +130,19 @@ export const api = {
   setKey: (key: string) => invoke("set_key", { key }),
   browsers: () => invoke<string[]>("browsers"),
   connectBrowsers: () => invoke<string[]>("connect_browsers"),
+  version: () => invoke<string>("version"),
+  updateStatus: () => invoke<UpdateInfo | null>("update_status"),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  openUpdate: () => invoke("open_update"),
+  hasGithubToken: () => invoke<boolean>("has_github_token"),
+  setGithubToken: (token: string) => invoke("set_github_token", { token }),
+  shareState: () => invoke<ShareState>("share_state"),
+  shareSetName: (name: string) => invoke("share_set_name", { name }),
+  shareInvite: () => invoke<string>("share_invite"),
+  shareJoin: (code: string) => invoke<Contact>("share_join", { code }),
+  shareRemove: (id: string) => invoke("share_remove", { id }),
+  shareSend: (peer: string, path: string) => invoke<string>("share_send", { peer, path }),
+  shareAnswer: (id: string, accept: boolean) => invoke("share_answer", { id, accept }),
+  shareCancel: (id: string) => invoke("share_cancel", { id }),
+  shareClear: () => invoke("share_clear"),
 };

@@ -24,6 +24,10 @@ pub enum Error {
     Scanner(#[from] rafaga_scanner::Error),
     #[error(transparent)]
     Prefs(#[from] crate::prefs::Error),
+    #[error(transparent)]
+    Share(#[from] rafaga_share::Error),
+    #[error(transparent)]
+    Update(#[from] crate::update::Error),
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("El archivo ya no está en su carpeta")]
@@ -65,7 +69,22 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         has_key,
         set_key,
         browsers,
-        connect_browsers
+        connect_browsers,
+        version,
+        update_status,
+        check_update,
+        open_update,
+        has_github_token,
+        set_github_token,
+        share_state,
+        share_set_name,
+        share_invite,
+        share_join,
+        share_remove,
+        share_send,
+        share_answer,
+        share_cancel,
+        share_clear
     ]
 }
 
@@ -206,4 +225,85 @@ fn browsers(app: AppState) -> Vec<&'static str> {
 #[tauri::command]
 fn connect_browsers(app: AppState) -> Reply<Vec<&'static str>> {
     Ok(registry::register(&app.paths.native_host())?)
+}
+
+#[tauri::command]
+fn version() -> &'static str {
+    crate::update::CURRENT
+}
+
+/// Lo último que se sabe de las versiones, sin consultar la red.
+#[tauri::command]
+fn update_status(app: AppState) -> Option<crate::update::UpdateInfo> {
+    app.update.lock().clone()
+}
+
+#[tauri::command]
+async fn check_update(handle: AppHandle, app: AppState<'_>) -> Reply<crate::update::UpdateInfo> {
+    Ok(crate::update::refresh(&handle, app.inner()).await?)
+}
+
+/// Abre la página de la versión nueva; la dirección sale de la última búsqueda.
+#[tauri::command]
+fn open_update(app: AppState) -> Reply {
+    let url = app.update.lock().as_ref().map(|u| u.url.clone());
+    Ok(shell::open(url.ok_or(Error::Missing)?)?)
+}
+
+#[tauri::command]
+fn has_github_token() -> Reply<bool> {
+    Ok(crate::update::token()?.is_some())
+}
+
+#[tauri::command]
+fn set_github_token(token: String) -> Reply {
+    Ok(crate::update::store_token(&token)?)
+}
+
+#[tauri::command]
+fn share_state(app: AppState) -> rafaga_share::Snapshot {
+    app.share.snapshot()
+}
+
+#[tauri::command]
+fn share_set_name(app: AppState, name: String) {
+    app.share.set_name(&name);
+}
+
+#[tauri::command]
+async fn share_invite(app: AppState<'_>) -> Reply<String> {
+    Ok(app.share.create_invite().await?)
+}
+
+#[tauri::command]
+async fn share_join(app: AppState<'_>, code: String) -> Reply<rafaga_share::ContactView> {
+    Ok(app.share.join(&code).await?)
+}
+
+#[tauri::command]
+async fn share_remove(app: AppState<'_>, id: String) -> Reply {
+    Ok(app.share.remove_contact(&id).await?)
+}
+
+#[tauri::command]
+async fn share_send(app: AppState<'_>, peer: String, path: PathBuf) -> Reply<String> {
+    if !path.is_absolute() {
+        return Err(Error::BadFolder);
+    }
+    Ok(app.share.send(&peer, path).await?)
+}
+
+#[tauri::command]
+async fn share_answer(app: AppState<'_>, id: String, accept: bool) -> Reply {
+    Ok(app.share.answer(&id, accept).await?)
+}
+
+#[tauri::command]
+async fn share_cancel(app: AppState<'_>, id: String) -> Reply {
+    Ok(app.share.cancel(&id).await?)
+}
+
+#[tauri::command]
+async fn share_clear(app: AppState<'_>) -> Reply {
+    Ok(app.share.clear_finished().await?)
 }

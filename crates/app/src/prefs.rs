@@ -22,6 +22,8 @@ pub struct Prefs {
     pub run_in_background: bool,
     /// Mostrar la ventana cuando llega una descarga del navegador.
     pub show_on_browser_download: bool,
+    /// Buscar versiones nuevas al abrir y cada pocas horas.
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -31,6 +33,7 @@ impl Default for Prefs {
             scan: ScanOptions::default(),
             run_in_background: true,
             show_on_browser_download: true,
+            check_updates: true,
         }
     }
 }
@@ -79,6 +82,10 @@ impl Paths {
 
     pub fn downloads(&self) -> PathBuf {
         self.data.join("descargas.json")
+    }
+
+    pub fn share(&self) -> PathBuf {
+        self.data.join("enviar.json")
     }
 
     pub fn quota(&self) -> PathBuf {

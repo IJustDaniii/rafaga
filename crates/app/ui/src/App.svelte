@@ -2,11 +2,12 @@
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount, tick } from "svelte";
-  import { api, type Download, type Prefs } from "./api";
+  import { api, type Download, type Prefs, type ShareState, type Transfer, type UpdateInfo } from "./api";
   import Ask, { type Question } from "./Ask.svelte";
   import { bytes, folderName, links } from "./format";
   import Icon from "./Icon.svelte";
   import Row from "./Row.svelte";
+  import Send from "./Send.svelte";
   import Settings from "./Settings.svelte";
 
   let items = $state<Download[]>([]);
@@ -18,10 +19,17 @@
   let problem = $state("");
   let question = $state<Question | null>(null);
   let field = $state<HTMLInputElement>();
+  let tab = $state<"downloads" | "send">("downloads");
+  let share = $state<ShareState>({ name: "", contacts: [], transfers: [], running: false });
+  let update = $state<UpdateInfo | null>(null);
+  let version = $state("");
 
   const speed = $derived(items.reduce((sum, item) => sum + item.speed, 0));
   const finished = $derived(items.some((item) => item.status === "finished"));
   const folder = $derived(dir ?? prefs?.downloads.downloadDir ?? "");
+  const offers = $derived(
+    share.transfers.filter((t) => t.direction === "in" && t.phase === "pending").length,
+  );
 
   function fail(error: unknown) {
     problem = String(error);
@@ -36,6 +44,10 @@
     items = await api.list();
   }
 
+  async function reloadShare() {
+    share = await api.shareState();
+  }
+
   onMount(() => {
     const unlisten = Promise.all([
       listen<Download>("descarga", ({ payload }) => {
@@ -47,10 +59,28 @@
         items = items.filter((item) => item.id !== payload);
       }),
       listen("recargar", () => void reload().catch(fail)),
+      listen<Transfer>("envio", ({ payload }) => {
+        const index = share.transfers.findIndex((t) => t.id === payload.id);
+        if (index >= 0) share.transfers[index] = payload;
+        else share.transfers.unshift(payload);
+        // Una oferta nueva lleva a la sección donde se acepta.
+        if (payload.direction === "in" && payload.phase === "pending") tab = "send";
+      }),
+      listen<string>("envio-quitado", ({ payload }) => {
+        share.transfers = share.transfers.filter((t) => t.id !== payload);
+      }),
+      listen("envio-contactos", () => void reloadShare().catch(fail)),
+      listen<UpdateInfo>("actualizacion", ({ payload }) => (update = payload)),
     ]);
     // Primero escuchar y después pedir la lista, para no perder nada en medio.
     unlisten.then(async () => {
-      [prefs] = await Promise.all([api.prefs(), reload()]);
+      [prefs, version, update] = await Promise.all([
+        api.prefs(),
+        api.version(),
+        api.updateStatus(),
+        reload(),
+        reloadShare(),
+      ]);
       field?.focus();
     }, fail);
     return () => void unlisten.then((stops) => stops.forEach((stop) => stop()));
@@ -80,7 +110,7 @@
 
   /** Ctrl+V sirve en cualquier parte de la ventana. */
   async function paste(event: ClipboardEvent) {
-    if (inSettings || question || event.target === field) return;
+    if (inSettings || tab !== "downloads" || question || event.target === field) return;
     const found = links(event.clipboardData?.getData("text") ?? "");
     if (!found.length) return;
     event.preventDefault();
@@ -96,6 +126,27 @@
   {#if inSettings && prefs}
     <Settings bind:prefs back={() => (inSettings = false)} {fail} />
   {:else}
+    <nav>
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === "downloads"} onclick={() => (tab = "downloads")}>
+          Descargas
+        </button>
+        <button role="tab" aria-selected={tab === "send"} onclick={() => (tab = "send")}>
+          Enviar{#if offers}<span class="badge" title="Ofertas esperando respuesta">{offers}</span>{/if}
+        </button>
+      </div>
+      <button
+        type="button"
+        class="icon"
+        title="Ajustes"
+        aria-label="Ajustes"
+        onclick={() => (inSettings = true)}
+      >
+        <Icon name="settings" />
+      </button>
+    </nav>
+
+    {#if tab === "downloads"}
     <form onsubmit={add}>
       <input
         bind:this={field}
@@ -109,15 +160,6 @@
         <Icon name="folder" size={16} /><span>{folderName(folder)}</span>
       </button>
       <button class="solid" disabled={!text.trim()}>Descargar</button>
-      <button
-        type="button"
-        class="icon"
-        title="Ajustes"
-        aria-label="Ajustes"
-        onclick={() => (inSettings = true)}
-      >
-        <Icon name="settings" />
-      </button>
     </form>
 
     <main>
@@ -143,8 +185,17 @@
         </div>
       {/if}
     </main>
+    {:else}
+      <Send {share} refresh={reloadShare} {fail} ask={(q) => (question = q)} />
+    {/if}
   {/if}
 
+  {#if update?.newer}
+    <div class="update" role="status">
+      <span>Hay una versión nueva: <strong>{update.latest}</strong> (tienes la {update.current})</span>
+      <button class="link" onclick={() => act(api.openUpdate())}>Ver y descargar</button>
+    </div>
+  {/if}
   {#if problem}
     <div class="problem" role="alert">
       <span>{problem}</span>
@@ -155,7 +206,10 @@
   {/if}
   <footer>
     <span>Un resultado verde no garantiza que el archivo sea seguro</span>
-    {#if speed}<strong>{bytes(speed)}/s</strong>{/if}
+    <span class="right">
+      {#if speed}<strong>{bytes(speed)}/s</strong>{/if}
+      {#if version}<span class="version">Ráfaga {version}</span>{/if}
+    </span>
   </footer>
 </div>
 
@@ -170,11 +224,53 @@
     height: 100vh;
   }
 
+  nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px 0 24px;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 22px;
+  }
+
+  .tabs button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 0 7px;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .tabs button:hover {
+    color: var(--ink);
+  }
+
+  .tabs button[aria-selected="true"] {
+    color: var(--ink);
+    border-color: var(--ink);
+  }
+
+  .badge {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--ink);
+    color: var(--paper);
+    font-size: 11.5px;
+    line-height: 18px;
+    text-align: center;
+  }
+
   form {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 20px 16px 16px 24px;
+    padding: 14px 16px 16px 24px;
   }
 
   form input {
@@ -269,6 +365,30 @@
     border-top: 1px solid var(--line);
     color: var(--muted);
     font-size: 12.5px;
+  }
+
+  .update {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 24px 8px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--yellow) 16%, transparent);
+    color: var(--yellow);
+  }
+
+  .update .link {
+    color: inherit;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .right {
+    display: flex;
+    gap: 16px;
+    white-space: nowrap;
   }
 
   footer strong {

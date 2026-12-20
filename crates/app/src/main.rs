@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod enviar;
 mod pipe;
 mod prefs;
 mod security;
 mod shell;
+mod update;
 mod window;
 
 use std::path::PathBuf;
@@ -22,6 +24,9 @@ pub struct App {
     pub manager: Manager,
     pub security: Security,
     pub paths: Paths,
+    pub share: Arc<rafaga_share::Share>,
+    /// Resultado de la última búsqueda de versiones.
+    pub update: parking_lot::Mutex<Option<update::UpdateInfo>>,
     prefs: parking_lot::Mutex<Prefs>,
 }
 
@@ -84,7 +89,10 @@ fn main() {
         }
         if let RunEvent::Exit = event {
             let app = handle.state::<Arc<App>>().inner().clone();
-            tauri::async_runtime::block_on(async move { app.manager.shutdown().await });
+            tauri::async_runtime::block_on(async move {
+                app.share.shutdown().await;
+                app.manager.shutdown().await;
+            });
         }
     });
 }
@@ -107,15 +115,20 @@ fn setup(handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         )?
     };
     let events = manager.subscribe();
+    let share = enviar::create(&paths, &manager);
     let app = Arc::new(App {
         manager,
         security: Security::new(&paths),
+        share,
+        update: parking_lot::Mutex::new(None),
         paths,
         prefs: parking_lot::Mutex::new(prefs),
     });
     handle.manage(app.clone());
     window::tray(handle)?;
     tauri::async_runtime::spawn(relay(handle.clone(), app.clone(), events));
+    tauri::async_runtime::spawn(enviar::relay(handle.clone(), app.clone()));
+    tauri::async_runtime::spawn(update::watch(handle.clone(), app.clone()));
     tauri::async_runtime::spawn(pipe::listen(handle.clone(), app));
     Ok(())
 }

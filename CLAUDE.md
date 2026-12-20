@@ -4,15 +4,16 @@ Gestor de descargas para Windows de Dani: motor en Rust, ventana Tauri 2 + Svelt
 extensión Chromium. El uso, la arquitectura y las decisiones están en `README.md`.
 
 - Instalada en `C:\AppsClaude\Apps\Rafaga`; la extensión, en `C:\AppsClaude\Extensiones\Rafaga`.
-- GitHub privado: `IJustDaniii/rafaga`. Subir o publicar, solo si Dani lo pide.
+- GitHub: `IJustDaniii/rafaga` (privado). Subir o publicar, solo si Dani lo pide.
 - Su navegador es Helium. Responde en español claro; textos y comentarios, en español.
 
 ## Estado (20-12-2026)
 
-- 1.1.0 instalada y con commit local. **GitHub sigue en la 1.0.0.**
-- Siguiente: sección «Enviar». Diseño cerrado en `docs/enviar.md`.
+- 1.2.0: sección «Enviar» (`crates/share`, diseño en `docs/enviar.md`) y búsqueda de
+  actualizaciones (`crates/app/src/update.rs`). Publicada en GitHub como release v1.2.0.
 - Idea pendiente, sin encargar: si un servidor rechaza conexiones, volver a probar de una
   en una en vez de rendirse (`refused` en `crates/core/src/engine.rs`).
+- Falta la prueba real entre dos casas (NAT, intermediario): la hacen Dani y su amigo.
 
 ## Comprobar
 
@@ -26,8 +27,10 @@ cargo run --release -p rafaga-core --example escenarios   # velocidad en casos s
 
 Las carreras entre conexiones solo fallan a veces: repite las pruebas del motor unas 10 veces.
 
-- `scripts/pruebas/aislada.ps1 a -Puerto 9341` abre una copia de prueba y
-  `scripts/pruebas/cdp.mjs` la maneja y hace capturas.
+- `scripts/pruebas/aislada.ps1 a -Puerto 9341` abre una copia de prueba (usa `b`, `c`… para
+  más copias: cada una con datos, clave de Enviar y canal propios) y `scripts/pruebas/cdp.mjs`
+  la maneja y hace capturas. Una orden de la app: `window.__TAURI_INTERNALS__.invoke('share_state')`.
+- `cargo test -p rafaga-share --release -- --ignored grande` mueve un archivo de más de 4 GB.
 - `scripts/publicar.ps1` crea el instalador en `dist/`; `scripts/instalar.ps1` instala en
   este PC. La versión está en `Cargo.toml` y en `crates/app/tauri.conf.json`.
 - `tauri build` modifica `crates/app/Cargo.toml`: deshazlo antes del commit.

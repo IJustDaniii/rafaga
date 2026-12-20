@@ -23,6 +23,42 @@ Al actualizar se sustituye `rules\rafaga.yar`: guarda tus reglas en otro archivo
 
 > Un resultado verde no garantiza que el archivo sea seguro.
 
+### Enviar a un amigo
+
+La pestaña **Enviar** pasa un archivo cualquiera de tu PC al de un amigo, directo y sin
+subirlo a ninguna web, sin límite de tamaño. Los dos necesitáis la **1.2.0 o posterior**.
+
+1. **Añadir amigo → Crear invitación** y pásale el código. Sirve una vez y caduca en 24 h.
+   Él lo pega en *Tengo un código*. Desde entonces os veis como contactos.
+2. **Elegir archivo**, el amigo y **Enviar**. Al otro le aparece «*Dani* quiere enviarte
+   *archivo.zip* (3,2 GB)» con *Aceptar* y *Rechazar*. Hasta que acepta no se crea nada en su disco.
+3. El archivo llega byte a byte, verificado con SHA-256, y entra en la lista de descargas:
+   se analiza igual que cualquier otra. Venir de un amigo no da el verde.
+
+Si se corta la red o se cierra una de las dos apps, continúa donde iba cuando vuelvan a
+estar las dos. Si el original cambia durante el envío, se para y se avisa a los dos lados.
+Con el amigo desconectado, el envío queda *Esperando a que se conecte* mientras Ráfaga
+siga abierta (también en la bandeja). A los desconocidos se les corta la conexión sin más;
+un contacto se quita cuando quieras.
+
+Viaja cifrado de extremo a extremo con [iroh](https://iroh.computer) (QUIC) sobre un
+protocolo propio (`rafaga/enviar/1`). Se encuentran con los servidores públicos de n0, que
+solo ven claves públicas y direcciones; si la red impide la conexión directa, los datos
+pasan cifrados por un intermediario, más despacio, y la ventana lo dice. La clave privada
+vive en el Administrador de credenciales. Las carpetas no se envían (comprímelas antes).
+
+### Actualizaciones
+
+El texto de abajo a la derecha es la versión instalada. Ráfaga busca versiones nuevas al
+abrir y cada 6 horas (se puede desactivar), y también con **Ajustes → Buscar actualizaciones**.
+Si hay una, aparece una franja amarilla abajo con la versión y un enlace a su página.
+Solo lee las *releases* de GitHub; no descarga ni instala nada por su cuenta.
+
+Funciona con el repositorio público sin hacer nada. Si es **privado**, GitHub lo oculta
+a quien no tiene permiso: crea un token de solo lectura (fine-grained, solo ese repositorio,
+permiso *Contents: read*) y pégalo en *Ajustes → Actualizaciones*. Se guarda en el
+Administrador de credenciales y solo se envía a `api.github.com`.
+
 ### Extensión
 
 1. Abre `chrome://extensions` (o `edge://extensions`) y activa *Modo de desarrollador*.
@@ -71,6 +107,7 @@ cargo run --release -p rafaga-core --example escenarios  # situaciones reales si
 | `crates/core` | Motor: trozos, reanudación, cola, límites y hash. No sabe nada de la interfaz. |
 | `crates/scanner` | Defender, VirusTotal, tipo real, comprimidos, firma, YARA, marca de Internet y cuarentena. |
 | `crates/app` | Ventana, bandeja y puente entre ambos. La interfaz está en `ui/`. |
+| `crates/share` | Enviar: contactos, invitaciones y protocolo de transferencia sobre iroh. Sin interfaz. |
 | `crates/native-host` | Programa mínimo que lanza el navegador. Valida y pasa los mensajes a la app. |
 | `extension` | Extensión Manifest V3. |
 
@@ -97,7 +134,8 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 ### Datos y privacidad
 
 - Ajustes, lista y cuarentena: `%LOCALAPPDATA%\Rafaga`.
-- Clave de VirusTotal: Administrador de credenciales de Windows.
+- Clave de VirusTotal, clave privada de Enviar y token de GitHub (opcional): Administrador de credenciales de Windows.
+- Contactos y envíos: `enviar.json`, en la misma carpeta.
 - Cookies de descargas sin terminar: cifradas con DPAPI para tu usuario. Solo se
   mandan al sitio de origen.
 - Reglas YARA: carpeta `rules`, junto al ejecutable.
@@ -110,3 +148,5 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 - Los enlaces que caducan no se pueden reanudar pasado su plazo.
 - Las ventanas de incógnito no se interceptan.
 - El contenido de comprimidos con contraseña no se puede revisar.
+- Enviar: solo archivos (no carpetas), a un destinatario cada vez; sin chat ni móvil. Para
+  que continúe tras un corte, el emisor tiene que seguir con Ráfaga abierta.

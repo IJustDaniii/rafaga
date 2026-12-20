@@ -108,8 +108,12 @@ fn start(handle: &AppHandle, app: &Arc<App>, download: Download) {
         annotate(&app, id, &Analysis::Scanning);
         let options = app.prefs().scan;
         if options.mark_of_the_web {
-            let origin = url::Url::parse(&download.url).map(|u| u.origin().ascii_serialization());
-            if let Err(error) = mark_of_the_web(&path, origin.ok().as_deref()) {
+            // Solo los enlaces web tienen un origen que anotar; un envío de un amigo, no.
+            let origin = url::Url::parse(&download.url)
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .map(|u| u.origin().ascii_serialization());
+            if let Err(error) = mark_of_the_web(&path, origin.as_deref()) {
                 tracing::warn!(id, %error, "no se pudo marcar como venido de Internet");
             }
         }

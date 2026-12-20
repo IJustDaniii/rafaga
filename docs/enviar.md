@@ -59,13 +59,26 @@ Carpetas (se envían comprimidas), varios destinatarios a la vez, chat y móvil.
 
 ## Hecho cuando
 
-- [ ] Pruebas automáticas sin red externa: invitación, caducidad y reutilización, aceptar,
-      rechazar, desconocido, corte y reanudación, original modificado, nombre malicioso,
-      disco sin espacio y SHA-256 distinto.
-- [ ] Dos copias aisladas en este PC completan el recorrido en la interfaz real, con capturas
-      en claro, oscuro y estrecho.
-- [ ] Un archivo de más de 4 GB llega idéntico, sin cargarlo en memoria. Borrar después lo creado.
-- [ ] Velocidad medida y memoria en reposo comparada con la 1.1.0.
-- [ ] README, versión 1.2.0 e instalador. El amigo también necesita la 1.2.0.
-- [ ] Dicho con claridad: dos copias en un PC no demuestran que funcione entre dos casas.
-      Esa prueba la hacen Dani y su amigo.
+- [x] Pruebas automáticas sin red externa (`crates/share/tests/enviar.rs`): invitación,
+      caducidad y reutilización, aceptar, rechazar, desconocido, corte y reanudación (también
+      cerrando y reabriendo una app), original modificado, nombre malicioso, disco sin espacio
+      y SHA-256 distinto, además de cancelar, duplicados y carpetas.
+- [x] Dos copias aisladas en este PC (`scripts/pruebas/aislada.ps1 a|b`) completan el recorrido
+      en la interfaz real, con los servidores públicos de n0: invitación, oferta, aceptar,
+      archivo idéntico (SHA-256 comprobado a mano) y análisis normal. Capturas en claro, oscuro
+      y estrecho revisadas.
+- [x] Un archivo de 4 GB + 12 345 B llega idéntico (`cargo test -p rafaga-share --release --
+      --ignored grande`). Pico de memoria del proceso de prueba: 35 MB. Lo creado se borró.
+- [x] Velocidad medida: 362 MB/s en bucle local (4 GB), 400 MB en ~1,5 s entre las dos copias.
+      Memoria en reposo (memoria privada del proceso principal): 1.1.0 ≈ 13,8 MB; 1.2.0 sin
+      contactos ≈ 7 MB (iroh no arranca); 1.2.0 con un contacto ≈ 10 MB. No empeora.
+- [x] README, versión 1.2.0 e instalador. El amigo también necesita la 1.2.0.
+- [x] Dicho con claridad: dos copias en un PC no demuestran que funcione entre dos casas
+      (NAT, cortafuegos, intermediario). Esa prueba la hacen Dani y su amigo.
+
+## Añadido después
+
+- El nombre que cada uno pone se manda en cada oferta, y los contactos lo actualizan.
+- Búsqueda de versiones nuevas en las *releases* de GitHub (`crates/app/src/update.rs`),
+  con franja amarilla, versión en el pie y botón en Ajustes. Con repositorio privado hace
+  falta un token de solo lectura (Credential Manager o `RAFAGA_GITHUB_TOKEN`).

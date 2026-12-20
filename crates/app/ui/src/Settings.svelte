@@ -31,11 +31,21 @@
 
   let hasKey = $state(false);
   let key = $state("");
+  let hasToken = $state(false);
+  let token = $state("");
+  let version = $state("");
+  let checking = $state(false);
+  let verdict = $state<{ text: string; newer: boolean } | null>(null);
   let browsers = $state<string[]>([]);
 
   onMount(async () => {
     try {
-      [hasKey, browsers] = await Promise.all([api.hasKey(), api.browsers()]);
+      [hasKey, browsers, hasToken, version] = await Promise.all([
+        api.hasKey(),
+        api.browsers(),
+        api.hasGithubToken(),
+        api.version(),
+      ]);
     } catch (error) {
       fail(error);
     }
@@ -75,6 +85,31 @@
       key = "";
     } catch (error) {
       fail(error);
+    }
+  }
+
+  async function saveToken(value: string) {
+    try {
+      await api.setGithubToken(value);
+      hasToken = value.trim() !== "";
+      token = "";
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  async function checkUpdate() {
+    checking = true;
+    verdict = null;
+    try {
+      const found = await api.checkUpdate();
+      verdict = found.newer
+        ? { text: `Hay una versión nueva: ${found.latest}`, newer: true }
+        : { text: `Estás al día: la ${found.current} es la última`, newer: false };
+    } catch (error) {
+      verdict = { text: String(error), newer: false };
+    } finally {
+      checking = false;
     }
   }
 
@@ -224,6 +259,50 @@
       </div>
     {/each}
   </section>
+
+  <section>
+    <h2>Actualizaciones</h2>
+    <label class="row">
+      <span>
+        Buscar versiones nuevas al abrir
+        <small>Consulta las versiones publicadas en GitHub. No envía nada tuyo</small>
+      </span>
+      <input type="checkbox" role="switch" bind:checked={prefs.checkUpdates} onchange={save} />
+    </label>
+    <form
+      class="row"
+      onsubmit={(event) => {
+        event.preventDefault();
+        void saveToken(token);
+      }}
+    >
+      <label for="token">
+        Token de GitHub (solo si el repositorio es privado)
+        <small>
+          {hasToken
+            ? "Guardado en el Administrador de credenciales de Windows"
+            : "De solo lectura; con el repositorio público no hace falta"}
+        </small>
+      </label>
+      {#if hasToken}
+        <button type="button" class="soft" onclick={() => saveToken("")}>Quitar</button>
+      {:else}
+        <input id="token" type="password" autocomplete="off" spellcheck="false" bind:value={token} />
+        <button class="soft" disabled={!token.trim()}>Guardar</button>
+      {/if}
+    </form>
+    <div class="row">
+      <div>
+        Ráfaga {version}
+        {#if verdict}
+          <small class={{ news: verdict.newer }} role="status">{verdict.text}</small>
+        {/if}
+      </div>
+      <button class="solid" disabled={checking} onclick={checkUpdate}>
+        {checking ? "Buscando…" : "Buscar actualizaciones"}
+      </button>
+    </div>
+  </section>
 </main>
 
 <style>
@@ -325,6 +404,11 @@
 
   input[type="checkbox"]:checked::after {
     transform: translateX(16px);
+  }
+
+  .news {
+    color: var(--yellow);
+    font-weight: 600;
   }
 
   summary {
