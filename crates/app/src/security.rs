@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use rafaga_core::{Download, Status};
+use rafaga_parts::{Phase, Set};
 use rafaga_scanner::{
-    credentials, from_lookup, mark_of_the_web, quarantine, scan, Level, Lookup, Quota, Report,
-    VirusTotal,
+    credentials, from_lookup, mark_of_the_web, quarantine, scan, scan_folder, Level, Lookup, Quota,
+    Report, VirusTotal,
 };
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -38,6 +39,8 @@ pub enum Error {
     Scanner(#[from] rafaga_scanner::Error),
     #[error(transparent)]
     Engine(#[from] rafaga_core::Error),
+    #[error(transparent)]
+    Parts(#[from] rafaga_parts::Error),
     #[error("Ese archivo todavía se está analizando")]
     Busy,
     #[error("Antes hay que añadir una clave de VirusTotal en Ajustes")]
@@ -49,6 +52,8 @@ pub enum Error {
 pub struct Security {
     quota: Arc<Quota>,
     in_progress: Mutex<HashSet<u64>>,
+    /// Lo mismo para los conjuntos de partes, que llevan su propia numeración.
+    sets_in_progress: Mutex<HashSet<u64>>,
     /// Varios análisis a la vez solo harían esperar más a todos.
     slots: Semaphore,
 }
@@ -58,6 +63,7 @@ impl Security {
         Self {
             quota: Arc::new(Quota::free_plan(Some(paths.quota()))),
             in_progress: Mutex::default(),
+            sets_in_progress: Mutex::default(),
             slots: Semaphore::new(2),
         }
     }
@@ -133,10 +139,72 @@ fn start(handle: &AppHandle, app: &Arc<App>, download: Download) {
                 quarantined: false,
             },
         );
+        // Puede ser la última parte que faltaba por analizar.
+        app.parts.advance();
         if alarming {
             window::show(&handle);
         }
     });
+}
+
+/// Analiza lo que se ha juntado y aún no tiene veredicto.
+pub fn sweep_sets(handle: &AppHandle, app: &Arc<App>) {
+    for set in app.parts.list() {
+        let analysis: Option<Analysis> = set
+            .annotation
+            .clone()
+            .and_then(|a| serde_json::from_value(a).ok());
+        if set.phase == Phase::Done && !matches!(analysis, Some(Analysis::Done { .. })) {
+            start_set(handle, app, set);
+        }
+    }
+}
+
+fn start_set(handle: &AppHandle, app: &Arc<App>, set: Set) {
+    let Some(path) = set.path.clone() else {
+        return;
+    };
+    if !app.security.sets_in_progress.lock().insert(set.id) {
+        return;
+    }
+    let (handle, app) = (handle.clone(), app.clone());
+    tauri::async_runtime::spawn(async move {
+        let annotate = |analysis: &Analysis| {
+            let saved = serde_json::to_value(analysis)
+                .map_err(|e| rafaga_core::Error::from(e).into())
+                .and_then(|value| app.parts.annotate(set.id, Some(value)));
+            if let Err(error) = saved {
+                // Lo normal: lo quitaron de la lista durante el análisis.
+                tracing::debug!(id = set.id, %error, "análisis sin destino");
+            }
+        };
+        annotate(&Analysis::Scanning);
+        let slot = app.security.slots.acquire().await;
+        let report = scan_folder(&path, &app.prefs().scan, &app.paths.rules()).await;
+        drop(slot);
+        tracing::info!(id = set.id, level = ?report.level, "conjunto analizado");
+        let alarming = report.level == Level::Red;
+        app.security.sets_in_progress.lock().remove(&set.id);
+        annotate(&Analysis::Done {
+            report,
+            quarantined: false,
+        });
+        if alarming {
+            window::show(&handle);
+        }
+    });
+}
+
+pub fn rescan_set(handle: &AppHandle, app: &Arc<App>, id: u64) -> Result<(), Error> {
+    let set = app.parts.get(id)?;
+    if set.path.as_ref().is_none_or(|p| !p.exists()) {
+        return Err(Error::Missing);
+    }
+    if app.security.sets_in_progress.lock().contains(&id) {
+        return Err(Error::Busy);
+    }
+    start_set(handle, app, set);
+    Ok(())
 }
 
 pub fn rescan(handle: &AppHandle, app: &Arc<App>, id: u64) -> Result<(), Error> {

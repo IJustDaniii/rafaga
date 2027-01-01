@@ -3,6 +3,7 @@
 mod commands;
 mod enviar;
 mod extension;
+mod partes;
 mod pipe;
 mod prefs;
 mod security;
@@ -26,6 +27,7 @@ pub struct App {
     pub security: Security,
     pub paths: Paths,
     pub share: Arc<rafaga_share::Share>,
+    pub parts: rafaga_parts::Sets,
     /// Resultado de la última búsqueda de versiones.
     pub update: parking_lot::Mutex<Option<update::UpdateInfo>>,
     prefs: parking_lot::Mutex<Prefs>,
@@ -92,6 +94,7 @@ fn main() {
             let app = handle.state::<Arc<App>>().inner().clone();
             tauri::async_runtime::block_on(async move {
                 app.share.shutdown().await;
+                app.parts.shutdown().await;
                 app.manager.shutdown().await;
             });
         }
@@ -106,14 +109,16 @@ fn setup(handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| PathBuf::from("."));
     let prefs = Prefs::load(&paths.settings(), default_dir);
     let runtime = tauri::async_runtime::handle();
-    let manager = {
+    let (manager, parts) = {
         // El motor lanza tareas de tokio al crearse.
         let _guard = runtime.inner().enter();
-        Manager::new(
+        let manager = Manager::new(
             prefs.downloads.clone(),
             EngineConfig::default(),
             Some(paths.downloads()),
-        )?
+        )?;
+        let parts = partes::create(&paths, &manager);
+        (manager, parts)
     };
     let events = manager.subscribe();
     let share = enviar::create(&paths, &manager);
@@ -121,6 +126,7 @@ fn setup(handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         manager,
         security: Security::new(&paths),
         share,
+        parts,
         update: parking_lot::Mutex::new(None),
         paths,
         prefs: parking_lot::Mutex::new(prefs),
@@ -129,6 +135,7 @@ fn setup(handle: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     window::tray(handle)?;
     tauri::async_runtime::spawn(relay(handle.clone(), app.clone(), events));
     tauri::async_runtime::spawn(enviar::relay(handle.clone(), app.clone()));
+    tauri::async_runtime::spawn(partes::relay(handle.clone(), app.clone()));
     tauri::async_runtime::spawn(update::watch(handle.clone(), app.clone()));
     tauri::async_runtime::spawn(pipe::listen(handle.clone(), app));
     Ok(())
@@ -149,7 +156,10 @@ async fn relay(
                 security::sweep(&handle, &app);
                 sent
             }
-            Ok(Event::Removed(id)) => handle.emit("quitada", id),
+            Ok(Event::Removed(id)) => {
+                app.parts.advance();
+                handle.emit("quitada", id)
+            }
             Err(RecvError::Lagged(_)) => {
                 // Se perdieron eventos: la ventana vuelve a pedir la lista entera.
                 security::sweep(&handle, &app);

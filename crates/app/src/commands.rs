@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rafaga_core::{AddRequest, Download, Status};
+use rafaga_core::{AddRequest, Download, Found, Status};
 use rafaga_host::registry;
 use rafaga_scanner::{credentials, CheckId, Level};
 use serde::{Serialize, Serializer};
@@ -24,6 +24,8 @@ pub enum Error {
     Scanner(#[from] rafaga_scanner::Error),
     #[error(transparent)]
     Prefs(#[from] crate::prefs::Error),
+    #[error(transparent)]
+    Parts(#[from] rafaga_parts::Error),
     #[error(transparent)]
     Share(#[from] rafaga_share::Error),
     #[error(transparent)]
@@ -88,7 +90,21 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         share_send,
         share_answer,
         share_cancel,
-        share_clear
+        share_clear,
+        parts_state,
+        parts_inspect,
+        parts_title,
+        parts_create,
+        parts_add,
+        parts_set_password,
+        parts_pause,
+        parts_resume,
+        parts_retry,
+        parts_redownload,
+        parts_remove,
+        parts_delete,
+        parts_rescan,
+        parts_open
     ]
 }
 
@@ -322,4 +338,105 @@ async fn share_cancel(app: AppState<'_>, id: String) -> Reply {
 #[tauri::command]
 async fn share_clear(app: AppState<'_>) -> Reply {
     Ok(app.share.clear_finished().await?)
+}
+
+#[tauri::command]
+fn parts_state(app: AppState) -> Vec<rafaga_parts::Set> {
+    app.parts.list()
+}
+
+/// Qué archivos hay detrás de un enlace: uno, o varios si es una carpeta de Mega.
+#[tauri::command]
+async fn parts_inspect(app: AppState<'_>, url: String) -> Reply<Vec<Found>> {
+    Ok(app.manager.inspect(&url).await?)
+}
+
+/// Nombre propuesto para el conjunto. Falla si se ve que falta una parte.
+#[tauri::command]
+fn parts_title(names: Vec<String>) -> Reply<String> {
+    rafaga_parts::plan(&names)?;
+    Ok(rafaga_parts::title(&names))
+}
+
+#[tauri::command]
+async fn parts_create(
+    app: AppState<'_>,
+    links: Vec<Found>,
+    name: String,
+    dir: Option<PathBuf>,
+    password: Option<String>,
+) -> Reply<rafaga_parts::Set> {
+    if dir.as_ref().is_some_and(|d| !d.is_absolute()) {
+        return Err(Error::BadFolder);
+    }
+    Ok(app.parts.create(rafaga_parts::NewSet {
+        links,
+        name,
+        dir,
+        password,
+    })?)
+}
+
+#[tauri::command]
+fn parts_add(app: AppState, id: u64, links: Vec<Found>) -> Reply {
+    Ok(app.parts.add_parts(id, links)?)
+}
+
+#[tauri::command]
+fn parts_set_password(app: AppState, id: u64, password: String) -> Reply {
+    Ok(app.parts.set_password(id, &password)?)
+}
+
+#[tauri::command]
+fn parts_pause(app: AppState, id: u64) -> Reply {
+    Ok(app.parts.pause(id)?)
+}
+
+#[tauri::command]
+fn parts_resume(app: AppState, id: u64) -> Reply {
+    Ok(app.parts.resume(id)?)
+}
+
+#[tauri::command]
+fn parts_retry(app: AppState, id: u64) -> Reply {
+    Ok(app.parts.retry(id)?)
+}
+
+/// Borra una parte que llegó mal y la descarga otra vez. La interfaz ya pidió
+/// confirmación.
+#[tauri::command(async)]
+fn parts_redownload(app: AppState, id: u64, part: u64) -> Reply {
+    Ok(app.parts.redownload(id, part)?)
+}
+
+#[tauri::command]
+fn parts_remove(app: AppState, id: u64) -> Reply {
+    Ok(app.parts.remove(id)?)
+}
+
+/// Borra las partes de un conjunto ya juntado. La interfaz ya pidió confirmación.
+#[tauri::command(async)]
+fn parts_delete(app: AppState, id: u64) -> Reply {
+    Ok(app.parts.delete_parts(id)?)
+}
+
+#[tauri::command]
+fn parts_rescan(handle: AppHandle, app: AppState, id: u64) -> Reply {
+    Ok(security::rescan_set(&handle, app.inner(), id)?)
+}
+
+/// Abre la carpeta con lo juntado o, si aún no está, la de las partes.
+#[tauri::command]
+fn parts_open(app: AppState, id: u64) -> Reply {
+    let set = app.parts.get(id)?;
+    let path = set.path.unwrap_or(set.parts_dir);
+    if !path.exists() {
+        return Err(Error::Missing);
+    }
+    if path.is_dir() {
+        shell::open(path)?;
+    } else {
+        shell::reveal(&path)?;
+    }
+    Ok(())
 }

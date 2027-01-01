@@ -112,6 +112,7 @@ async fn accept(app: &App, download: Download) -> rafaga_core::Result<()> {
         headers,
         dir: None,
         file_name: download.file_name.filter(|n| !n.is_empty()),
+        group: None,
     })?;
     Ok(())
 }

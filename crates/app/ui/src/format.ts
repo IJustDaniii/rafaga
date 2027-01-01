@@ -23,7 +23,23 @@ export function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
+/** «18:05», o con el día delante si no es hoy. */
+export function clock(milliseconds: number): string {
+  const date = new Date(milliseconds);
+  const time = date.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${time} del ${date.toLocaleDateString("es-ES", { day: "numeric", month: "long" })}`;
+}
+
 /** Enlaces http(s) sueltos dentro de un texto pegado. */
 export function links(text: string): string[] {
   return text.split(/\s+/).filter((part) => /^https?:\/\/\S+$/i.test(part));
+}
+
+/** Como `links`, pero también los encuentra pegados a otro texto y sin `https://` si son de Mega. */
+export function partLinks(text: string): string[] {
+  const found = text.match(/(?:https?:\/\/|(?<![\w./-])(?:www\.)?mega\.(?:co\.)?nz\/)[^\s<>"]+/gi) ?? [];
+  const urls = found.map((url) => (/^https?:/i.test(url) ? url : `https://${url}`));
+  return urls.map((url) => url.replace(/[),.;\]]+$/, ""));
 }

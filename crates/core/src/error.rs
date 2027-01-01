@@ -20,6 +20,8 @@ pub enum Error {
     RangeIgnored,
     #[error("El servidor devolvió algo distinto de lo que vio el navegador")]
     Unexpected,
+    #[error("Ese enlace abre una página web, no un archivo")]
+    WebPage,
     #[error("El enlace de Mega está incompleto: tiene que llevar la clave, lo que va detrás de #")]
     MegaLink,
     #[error("Es una carpeta de Mega con varios archivos: pégala en «Descarga por partes»")]

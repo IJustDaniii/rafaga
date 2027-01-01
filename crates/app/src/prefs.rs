@@ -88,6 +88,10 @@ impl Paths {
         self.data.join("enviar.json")
     }
 
+    pub fn parts(&self) -> PathBuf {
+        self.data.join("partes.json")
+    }
+
     pub fn quota(&self) -> PathBuf {
         self.data.join("virustotal.json")
     }

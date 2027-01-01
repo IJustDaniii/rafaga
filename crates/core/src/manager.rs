@@ -288,6 +288,14 @@ impl Manager {
             return mega::files(client, &config.mega_api, &folder, &key, inside.as_deref()).await;
         }
         let info = self.probe(url, &RequestHeaders::default()).await?;
+        let kind = info.content_type.as_deref().unwrap_or_default();
+        if kind
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("text/html")
+        {
+            return Err(Error::WebPage);
+        }
         Ok(vec![Found {
             url: parsed.into(),
             name: info.file_name,
