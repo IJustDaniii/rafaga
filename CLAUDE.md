@@ -4,7 +4,7 @@ Gestor de descargas para Windows de Dani: motor en Rust, ventana Tauri 2 + Svelt
 extensión Chromium. El uso, la arquitectura y las decisiones están en `README.md`.
 
 - Instalada en `C:\AppsClaude\Apps\Rafaga`; la extensión, en `C:\AppsClaude\Extensiones\Rafaga`.
-- GitHub: `IJustDaniii/rafaga` (público desde el 01-01-2027). Subir o publicar, solo si Dani lo pide.
+- GitHub: `IJustDaniii/rafaga` (público). Subir o publicar, solo si Dani lo pide.
 - Su navegador es Helium. Responde en español claro; textos y comentarios, en español.
 
 ## Estado (01-01-2027)
