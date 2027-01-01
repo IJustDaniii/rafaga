@@ -104,14 +104,27 @@ fn interpret(output: &Output, other_antivirus: impl Fn() -> bool) -> Result<Opti
 
 /// ¿Windows ve un antivirus al día aunque el servicio de Defender esté parado?
 fn other_antivirus_active() -> bool {
-    use windows::Win32::System::SecurityCenter::{
-        WscGetSecurityProviderHealth, WSC_SECURITY_PROVIDER_ANTIVIRUS,
-        WSC_SECURITY_PROVIDER_HEALTH, WSC_SECURITY_PROVIDER_HEALTH_GOOD,
+    use windows::core::{s, w, HRESULT};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
     };
+    use windows::Win32::System::SecurityCenter::{
+        WSC_SECURITY_PROVIDER_ANTIVIRUS, WSC_SECURITY_PROVIDER_HEALTH,
+        WSC_SECURITY_PROVIDER_HEALTH_GOOD,
+    };
+    type GetHealth = unsafe extern "system" fn(u32, *mut WSC_SECURITY_PROVIDER_HEALTH) -> HRESULT;
     let mut health = WSC_SECURITY_PROVIDER_HEALTH::default();
-    // SAFETY: solo escribe en `health`, que vive durante la llamada.
+    // Se busca al usarla: Windows Server no la trae y, enlazada, Ráfaga no arrancaría.
+    // SAFETY: la firma es la que documenta Windows y solo escribe en `health`, que
+    // vive durante la llamada. La biblioteca no se descarga.
     let asked = unsafe {
-        WscGetSecurityProviderHealth(WSC_SECURITY_PROVIDER_ANTIVIRUS.0 as u32, &mut health)
+        LoadLibraryExW(w!("wscapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            .ok()
+            .and_then(|library| GetProcAddress(library, s!("WscGetSecurityProviderHealth")))
+            .map(|found| {
+                let get_health: GetHealth = std::mem::transmute(found);
+                get_health(WSC_SECURITY_PROVIDER_ANTIVIRUS.0 as u32, &mut health)
+            })
     };
     let service_running = || {
         std::process::Command::new("sc.exe")
@@ -120,7 +133,9 @@ fn other_antivirus_active() -> bool {
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
     };
-    asked.is_ok() && health == WSC_SECURITY_PROVIDER_HEALTH_GOOD && !service_running()
+    asked.is_some_and(HRESULT::is_ok)
+        && health == WSC_SECURITY_PROVIDER_HEALTH_GOOD
+        && !service_running()
 }
 
 #[cfg(test)]
