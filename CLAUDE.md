@@ -4,7 +4,7 @@ Gestor de descargas para Windows de Dani: motor en Rust, ventana Tauri 2 + Svelt
 extensión Chromium. El uso, la arquitectura y las decisiones están en `README.md`.
 
 - Instalada en `C:\AppsClaude\Apps\Rafaga`; la extensión, en `C:\AppsClaude\Extensiones\Rafaga`.
-- GitHub: `IJustDaniii/rafaga` (privado). Subir o publicar, solo si Dani lo pide.
+- GitHub: `IJustDaniii/rafaga` (público desde el 01-01-2027). Subir o publicar, solo si Dani lo pide.
 - Su navegador es Helium. Responde en español claro; textos y comentarios, en español.
 
 ## Estado (01-01-2027)
@@ -42,6 +42,9 @@ Las carreras entre conexiones solo fallan a veces: repite las pruebas del motor 
 - `cargo test -p rafaga-share --release -- --ignored grande` mueve un archivo de más de 4 GB.
 - `scripts/publicar.ps1` crea el instalador en `dist/`; `scripts/instalar.ps1` instala en
   este PC. La versión está en `Cargo.toml` y en `crates/app/tauri.conf.json`.
+- Publicar: sube la versión, escribe `docs/versiones/<versión>.md` y empuja la etiqueta `v<versión>`.
+  `.github/workflows/publicar.yml` prueba en Windows, compila y crea la release. También prueba las
+  ramas `claude/**`. `scripts/pruebas/partes.mjs` junta unas partes de muestra con la ventana real.
 - `tauri build` modifica `crates/app/Cargo.toml`: deshazlo antes del commit.
 - `target/` pasa de 10 GB: `cargo clean` al acabar.
 - Juntar partes: `cargo test -p rafaga-parts`. Las muestras de `tests/datos` son RAR y 7z reales.

@@ -1,0 +1,78 @@
+# Prueba y compila en Windows. Con una etiqueta «v1.2.3» publica además esa versión,
+# solo si todo lo anterior salió bien. Las novedades, en docs/versiones/<versión>.md.
+name: Publicar
+
+on:
+  push:
+    branches: ["claude/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Carpeta de la interfaz
+        run: New-Item -ItemType Directory -Force crates/app/ui/dist
+      - run: cargo fmt --all --check
+      - run: cargo test --workspace --no-fail-fast
+      - run: node --test scripts/extension.test.mjs
+
+  instalador:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: La etiqueta y la versión coinciden
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Get-Content crates/app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "La etiqueta es $env:GITHUB_REF_NAME y la versión, $version" }
+          if (-not (Test-Path "docs/versiones/$version.md")) { throw "Faltan las novedades de la $version" }
+      - run: ./scripts/publicar.ps1
+      - name: Instalar y juntar unas partes de muestra con la ventana real
+        run: |
+          $instalador = (Get-Item dist/*-instalador.exe).FullName
+          $proceso = Start-Process $instalador -ArgumentList '/S' -Wait -PassThru
+          if ($proceso.ExitCode -ne 0) { throw "El instalador terminó con $($proceso.ExitCode)" }
+          $app = Get-ChildItem $env:LOCALAPPDATA -Recurse -Depth 2 -Filter Rafaga.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $app) { throw 'No aparece Rafaga.exe tras instalar' }
+          "Instalada en $($app.FullName)"
+          ./scripts/pruebas/aislada.ps1 a -Puerto 9341 -Programa $app.FullName
+          node scripts/pruebas/partes.mjs 9341 dist/captura.png
+          $codigo = $LASTEXITCODE
+          Get-Content "$env:TEMP\rafaga-prueba-a\registro.txt", "$env:TEMP\rafaga-prueba-a\errores.txt" -Tail 40
+          ./scripts/pruebas/aislada.ps1 a -Cerrar
+          exit $codigo
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rafaga
+          path: dist/
+
+  publicar:
+    if: github.ref_type == 'tag'
+    needs: [pruebas, instalador]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: rafaga
+          path: dist
+      - name: Crear la versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum -c <(tr -d '\r' < SHA256SUMS.txt))
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ráfaga $version" \
+            --notes-file "docs/versiones/$version.md" \
+            "dist/Rafaga-$version-instalador.exe" "dist/Rafaga-$version-extension.zip" dist/SHA256SUMS.txt
