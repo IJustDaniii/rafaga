@@ -77,14 +77,20 @@ fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub fn remove_partial(target: &Path) {
-    for path in [part_path(target), state_path(target)] {
+/// Devuelve `false` si queda algo sin borrar.
+pub fn remove_partial(target: &Path) -> bool {
+    let state = state_path(target);
+    let unsaved = with_suffix(&state, ".tmp");
+    let mut clean = true;
+    for path in [part_path(target), state, unsaved] {
         if let Err(error) = fs::remove_file(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(%error, "no se pudo borrar un archivo parcial");
+                clean = false;
             }
         }
     }
+    clean
 }
 
 /// Escribe en un temporal y renombra: un corte a mitad nunca deja un JSON roto.

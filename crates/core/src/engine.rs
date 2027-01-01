@@ -294,6 +294,10 @@ async fn run_once(
     if force_single && mega.is_none() {
         info.accepts_ranges = false;
     }
+    // La respuesta y la cancelación pudieron llegar a la vez: no se crea nada.
+    if cancel.is_cancelled() {
+        return Err((job.target.clone(), Error::Cancelled));
+    }
 
     let (target, state) = match saved {
         Some((target, state)) if state.matches(&info) => {

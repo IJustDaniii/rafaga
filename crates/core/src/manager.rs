@@ -533,7 +533,18 @@ impl Manager {
     fn discard(&self, item: &Item) {
         if item.download.status != Status::Finished {
             if let Some(path) = &item.download.path {
-                state::remove_partial(path);
+                // Un antivirus puede tenerlo abierto un momento.
+                if !state::remove_partial(path) {
+                    let path = path.clone();
+                    self.shared.runtime.spawn(async move {
+                        for _ in 0..20 {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            if state::remove_partial(&path) {
+                                return;
+                            }
+                        }
+                    });
+                }
             }
         }
         self.emit(Event::Removed(item.download.id));

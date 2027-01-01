@@ -585,7 +585,7 @@ impl Sets {
         for part in &set.parts {
             let _ = self.shared.manager.remove(part.id);
         }
-        self.tidy(set.parts_dir);
+        self.tidy(set.parts_dir, set.parts.iter().map(|p| p.id).collect());
         let _ = self.shared.events.send(Event::Removed(id));
         Ok(())
     }
@@ -611,23 +611,27 @@ impl Sets {
         self.edit(id, |record| {
             record.set.parts.retain(|p| !gone.contains(&p.id))
         })?;
-        for id in gone {
+        for &id in &gone {
             let _ = self.shared.manager.remove(id);
         }
-        self.tidy(set.parts_dir);
+        self.tidy(set.parts_dir, gone.into_iter().collect());
         result
     }
 
-    /// Quita la carpeta de las partes si ha quedado vacía. Las descargas tardan
-    /// un momento en pararse y borrar lo que llevaban.
-    fn tidy(&self, dir: PathBuf) {
+    /// Quita la carpeta de las partes si queda vacía cuando las descargas `gone`
+    /// terminen de irse: una que aún se está parando podría volver a crearla.
+    fn tidy(&self, dir: PathBuf, gone: Vec<u64>) {
+        let manager = self.shared.manager.clone();
         self.shared.runtime.spawn(async move {
-            for _ in 0..20 {
-                match fs::read_dir(&dir).map(|mut entries| entries.next().is_none()) {
-                    // Si entretanto apareciera algo dentro, `remove_dir` no lo toca.
-                    Ok(true) if fs::remove_dir(&dir).is_ok() => return,
-                    Ok(_) => {}
-                    Err(_) => return,
+            for _ in 0..200 {
+                let leaving = gone.iter().any(|&id| manager.get(id).is_some());
+                if !leaving {
+                    match fs::read_dir(&dir).map(|mut entries| entries.next().is_none()) {
+                        // Si entretanto apareciera algo dentro, `remove_dir` no lo toca.
+                        Ok(true) if fs::remove_dir(&dir).is_ok() => return,
+                        Ok(_) => {}
+                        Err(_) => return,
+                    }
                 }
                 tokio::time::sleep(TICK).await;
             }

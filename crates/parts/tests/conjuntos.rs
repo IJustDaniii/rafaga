@@ -319,7 +319,10 @@ async fn bad_requests_leave_nothing_behind() {
     app.sets.remove(set.id).unwrap();
     let begin = Instant::now();
     while set.parts_dir.exists() {
-        assert!(begin.elapsed() < Duration::from_secs(10));
+        let left = fs::read_dir(&set.parts_dir).map(|d| d.flatten().map(|e| e.path()).collect());
+        let left: Vec<PathBuf> = left.unwrap_or_default();
+        let late = begin.elapsed() > Duration::from_secs(20);
+        assert!(!late, "queda {left:?}\n{:?}", app.manager.list());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(app.manager.list().is_empty());
