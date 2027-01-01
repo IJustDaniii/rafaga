@@ -436,7 +436,14 @@ async fn cancelling_stops_the_other_side() {
     a.share.cancel(&id).await.unwrap();
     b.until(&offer.id, Phase::Cancelled).await;
     a.until(&id, Phase::Cancelled).await;
-    assert!(b.node_files().is_empty());
+    // El parcial se borra justo después de cambiar de fase.
+    for _ in 0..50 {
+        if b.node_files().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("queda {:?}", b.node_files());
 }
 
 #[tokio::test(flavor = "multi_thread")]
