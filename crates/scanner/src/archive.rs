@@ -36,6 +36,11 @@ pub fn check(path: &Path) -> Option<Check> {
         }
         list_zip(path)
     } else if magic.starts_with(b"7z\xBC\xAF\x27\x1C") {
+        // El primer trozo de un archivo cortado (`.7z.001`): el índice está en el último.
+        let extension = extension(&file_name(path));
+        if !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         list_7z(path)
     } else if magic.starts_with(b"Rar!\x1A\x07") {
         list_rar(path)
@@ -66,11 +71,7 @@ fn judge(id: CheckId, listing: &Listing) -> Check {
             format!("Intenta escribir fuera de su carpeta: {}", short(bad)),
         );
     }
-    let risky: Vec<&String> = names
-        .iter()
-        .filter(|n| is_executable(n))
-        .filter(|n| !matches!(extension(n).as_str(), "js" | "url" | "jar") || names.len() <= FEW)
-        .collect();
+    let risky: Vec<&String> = names.iter().filter(|n| is_risky(n, names.len())).collect();
     if let Some(first) = risky.first() {
         let others = match risky.len() - 1 {
             0 => String::new(),
@@ -92,6 +93,12 @@ fn judge(id: CheckId, listing: &Listing) -> Check {
         id,
         format!("Sin programas entre sus {} elementos", names.len()),
     )
+}
+
+/// Si conviene mirar de cerca un archivo que va con otros, `total` en conjunto.
+pub fn is_risky(name: &str, total: usize) -> bool {
+    let common = matches!(extension(name).as_str(), "js" | "url" | "jar");
+    is_executable(name) && (!common || total <= FEW)
 }
 
 fn short(name: &str) -> String {
@@ -136,7 +143,12 @@ fn list_rar(path: &Path) -> Result<Listing, Locked> {
     let mut names = Vec::new();
     let mut encrypted = false;
     for entry in archive.take(MAX_ENTRIES) {
-        let entry = entry.map_err(|_| Locked)?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Un volumen suelto: lo que sigue está en otro archivo.
+            Err(error) if error.code == unrar::error::Code::EOpen => break,
+            Err(_) => return Err(Locked),
+        };
         encrypted |= entry.is_encrypted();
         names.push(entry.filename.to_string_lossy().into_owned());
     }
@@ -200,6 +212,24 @@ mod tests {
                 assert_eq!(check(&path).unwrap().outcome, expected, "{file}: {name}");
             }
         }
+    }
+
+    #[test]
+    fn a_loose_volume_is_not_broken() {
+        let volumes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parts/tests/datos");
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "nuevos/Juego.part1.rar",
+            "nuevos/Juego.part2.rar",
+            "nuevos/Juego.part3.rar",
+            "viejos/Juego.r00",
+        ] {
+            let path = dir.path().join(name.replace('/', "-"));
+            std::fs::copy(volumes.join(name), &path).unwrap();
+            let check = check(&path).unwrap();
+            assert_eq!(check.outcome, Outcome::Ok, "{name}: {}", check.detail);
+        }
+        assert!(check(&volumes.join("siete/Juego.7z.001")).is_none());
     }
 
     /// 7z sin comprimir, montado a mano: cabecera, datos e índice.

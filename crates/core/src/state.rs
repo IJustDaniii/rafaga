@@ -21,6 +21,9 @@ pub struct PartState {
     /// Hasta dónde llega el SHA-256 y su estado interno, para no releer al reanudar.
     pub hashed: u64,
     pub hash_state: String,
+    /// Lo mismo para el código de integridad de Mega; vacío en lo demás.
+    #[serde(default)]
+    pub mac_state: String,
 }
 
 impl PartState {
@@ -33,6 +36,7 @@ impl PartState {
             done: Vec::new(),
             hashed: 0,
             hash_state: String::new(),
+            mac_state: String::new(),
         }
     }
 

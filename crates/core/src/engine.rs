@@ -22,10 +22,11 @@ use crate::error::{Error, Result};
 use crate::filename::{numbered, sanitize_file_name, Category};
 use crate::http::{self, RemoteInfo, RequestHeaders};
 use crate::limiter::RateLimiter;
+use crate::mega;
 use crate::pacer::{Pacer, Step, MAX_CONNECTIONS};
 use crate::ranges::RangeSet;
 use crate::state::{part_path, remove_partial, PartState};
-use crate::writer::{Piece, Writer};
+use crate::writer::{Hashed, Piece, Writer};
 
 const MIB: u64 = 1024 * 1024;
 /// Por debajo de esto no compensa partir el trabajo de una conexión lenta.
@@ -58,6 +59,8 @@ pub struct EngineConfig {
     pub backoff_base: Duration,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
+    /// Servidor al que se pregunta por los enlaces de Mega.
+    pub mega_api: String,
 }
 
 impl Default for EngineConfig {
@@ -71,6 +74,7 @@ impl Default for EngineConfig {
             backoff_base: Duration::from_millis(500),
             connect_timeout: Duration::from_secs(15),
             read_timeout: Duration::from_secs(30),
+            mega_api: mega::API.into(),
         }
     }
 }
@@ -278,10 +282,16 @@ async fn run_once(
     } else {
         ctx.config.first_request()
     };
-    let (mut info, response) = open_with_retries(ctx, job, ask, cancel)
-        .await
-        .map_err(|e| (job.target.clone(), e))?;
-    if force_single {
+    let located = match mega::parse(&job.url) {
+        Some(link) => locate_in_mega(ctx, link, cancel).await,
+        None => open_with_retries(ctx, job, ask, cancel).await,
+    };
+    let Located {
+        mut info,
+        response,
+        mega,
+    } = located.map_err(|e| (job.target.clone(), e))?;
+    if force_single && mega.is_none() {
         info.accepts_ranges = false;
     }
 
@@ -309,23 +319,70 @@ async fn run_once(
         target: target.clone(),
         resumable: info.accepts_ranges,
     });
-    let (size, sha256) = match info.size {
+    let hashed = match info.size {
         Some(total) if info.accepts_ranges => {
-            let first = (ask > 1).then(|| (response, ask.min(total)));
+            let first = response.filter(|_| ask > 1).map(|r| (r, ask.min(total)));
             segmented(
-                ctx, job, &info, total, state, first, &target, progress, cancel,
+                ctx, job, &info, mega, total, state, first, &target, progress, cancel,
             )
             .await
         }
         _ => {
-            let whole = Some(response).filter(|r| r.status() == StatusCode::OK);
+            let whole = response.filter(|r| r.status() == StatusCode::OK);
             single(ctx, job, &info, whole, &target, progress, cancel).await
         }
     }
     .map_err(fail)?;
 
+    if !hashed.intact {
+        // No se tira: hay archivos mal subidos que aun así sirven, y volver a
+        // bajarlo daría lo mismo.
+        let _ = events.send(EngineEvent::Warning(
+            "El código de integridad de Mega no coincide: el archivo podría estar dañado".into(),
+        ));
+    }
     let path = publish(&target).map_err(fail)?;
-    Ok(Completed { path, size, sha256 })
+    Ok(Completed {
+        path,
+        size: hashed.len,
+        sha256: hashed.sha256,
+    })
+}
+
+/// Un archivo del que ya se sabe todo lo necesario para descargarlo.
+struct Located {
+    info: RemoteInfo,
+    /// Respuesta que ya trae el principio del archivo.
+    response: Option<Response>,
+    mega: Option<MegaSource>,
+}
+
+struct MegaSource {
+    link: mega::Link,
+    cipher: mega::Cipher,
+    /// Solo una conexión renueva la dirección temporal; las demás la esperan.
+    renewing: tokio::sync::Mutex<()>,
+}
+
+async fn locate_in_mega(
+    ctx: &EngineContext,
+    link: Result<mega::Link>,
+    cancel: &CancellationToken,
+) -> Result<Located> {
+    let link = link?;
+    let remote = tokio::select! {
+        () = cancel.cancelled() => return Err(Error::Cancelled),
+        remote = mega::resolve(&ctx.client, &ctx.config.mega_api, &link) => remote?,
+    };
+    Ok(Located {
+        info: remote.info,
+        response: None,
+        mega: Some(MegaSource {
+            link,
+            cipher: remote.cipher,
+            renewing: tokio::sync::Mutex::default(),
+        }),
+    })
 }
 
 async fn open_with_retries(
@@ -333,7 +390,7 @@ async fn open_with_retries(
     job: &Job,
     ask: u64,
     cancel: &CancellationToken,
-) -> Result<(RemoteInfo, Response)> {
+) -> Result<Located> {
     let mut attempt = 0;
     loop {
         let result = tokio::select! {
@@ -341,7 +398,13 @@ async fn open_with_retries(
             result = http::open(&ctx.client, &job.url, &job.headers, ask) => result,
         };
         let (error, pause) = match result {
-            Ok(found) => return Ok(found),
+            Ok((info, response)) => {
+                return Ok(Located {
+                    info,
+                    response: Some(response),
+                    mega: None,
+                })
+            }
             Err((error, pause)) => (error, pause.unwrap_or_default()),
         };
         attempt += 1;
@@ -426,14 +489,14 @@ fn open_part(target: &Path, size: Option<u64>, keep: bool) -> Result<File> {
     Ok(file)
 }
 
-type WriterHandle = JoinHandle<Result<(u64, String)>>;
+type WriterHandle = JoinHandle<Result<Hashed>>;
 
 fn spawn_writer(writer: Writer) -> (mpsc::Sender<Piece>, WriterHandle) {
     let (tx, rx) = mpsc::channel(256);
     (tx, tokio::task::spawn_blocking(move || writer.run(rx)))
 }
 
-async fn join_writer(handle: WriterHandle) -> Result<(u64, String)> {
+async fn join_writer(handle: WriterHandle) -> Result<Hashed> {
     handle.await.map_err(|e| Error::Internal(e.to_string()))?
 }
 
@@ -447,7 +510,7 @@ async fn single(
     target: &Path,
     progress: &Arc<Progress>,
     cancel: &CancellationToken,
-) -> Result<(u64, String)> {
+) -> Result<Hashed> {
     let mut attempt = 0;
     loop {
         // Sin rangos no hay forma de continuar: cada intento empieza de cero.
@@ -459,16 +522,17 @@ async fn single(
             file,
             progress: progress.clone(),
             state: None,
+            cipher: None,
         });
         let outcome = tokio::select! {
             () = cancel.cancelled() => Err(Error::Cancelled),
             r = stream_whole(ctx, job, info, first.take(), tx) => r,
         };
         // Si el escritor falló (disco lleno), su error es el que explica el resto.
-        let (hashed, sha256) = join_writer(handle).await?;
+        let hashed = join_writer(handle).await?;
         let error = match outcome {
-            Ok(received) if hashed == received && info.size.is_none_or(|s| s == received) => {
-                return Ok((received, sha256));
+            Ok(received) if hashed.len == received && info.size.is_none_or(|s| s == received) => {
+                return Ok(hashed);
             }
             Ok(_) => Error::Incomplete,
             Err(e) => e,
@@ -739,6 +803,7 @@ struct Segmented {
     progress: Arc<Progress>,
     /// El servidor rechazó alguna conexión: no se abren más.
     refused: AtomicBool,
+    mega: Option<MegaSource>,
 }
 
 enum Fault {
@@ -800,13 +865,14 @@ async fn segmented(
     ctx: &EngineContext,
     job: &Job,
     info: &RemoteInfo,
+    mega: Option<MegaSource>,
     total: u64,
     state: PartState,
     first: Option<(Response, u64)>,
     target: &Path,
     progress: &Arc<Progress>,
     cancel: &CancellationToken,
-) -> Result<(u64, String)> {
+) -> Result<Hashed> {
     let done = RangeSet::from_pairs(&state.done);
     let resuming = done.covered() > 0;
     let gaps = done.missing(total);
@@ -816,11 +882,18 @@ async fn segmented(
     state.save(target)?;
 
     let parallel = total > ctx.config.segment_threshold;
+    let most = match &mega {
+        Some(_) => mega::MAX_CONNECTIONS,
+        None => MAX_CONNECTIONS,
+    };
     let workers = if parallel {
-        usize::from(ctx.config.connections).clamp(1, MAX_CONNECTIONS)
+        usize::from(ctx.config.connections).clamp(1, most)
     } else {
         1
     };
+    let cipher = mega.as_ref().map(|m| m.cipher.clone());
+    // Mega ya dice cuántas conexiones quiere: no se buscan más.
+    let pacing = parallel && ctx.config.auto_connections && mega.is_none();
     let shared = Arc::new(Segmented {
         ctx: ctx.clone(),
         origin: job.url.clone(),
@@ -832,11 +905,13 @@ async fn segmented(
         queue: Mutex::new(Queue::new(gaps, ctx.config.chunk_size)),
         progress: progress.clone(),
         refused: AtomicBool::new(false),
+        mega,
     });
     let (tx, handle) = spawn_writer(Writer {
         file,
         progress: progress.clone(),
         state: Some((target.to_owned(), state)),
+        cipher,
     });
 
     let mut crew = Crew {
@@ -856,8 +931,7 @@ async fn segmented(
         crew.hire(id, first.take());
     }
 
-    let mut pacer =
-        (parallel && ctx.config.auto_connections).then(|| Pacer::new(workers, Instant::now()));
+    let mut pacer = pacing.then(|| Pacer::new(workers, Instant::now()));
     let mut tick = tokio::time::interval(PACER_TICK);
     let mut failure = None;
     loop {
@@ -896,11 +970,11 @@ async fn segmented(
     // Suelta el canal: es lo que indica al escritor que ya no llegará nada más.
     drop(crew);
 
-    let (hashed, sha256) = join_writer(handle).await?;
+    let hashed = join_writer(handle).await?;
     match failure {
         Some(_) if cancel.is_cancelled() => Err(Error::Cancelled),
         Some(error) => Err(error),
-        None if hashed == total && progress.downloaded() == total => Ok((total, sha256)),
+        None if hashed.len == total && progress.downloaded() == total => Ok(hashed),
         None => Err(Error::Incomplete),
     }
 }
@@ -991,17 +1065,18 @@ impl Segmented {
                     return Ok(());
                 }
                 let target = self.current.lock().clone();
-                let mut request =
-                    http::request(&self.ctx.client, &self.origin, &target, &self.headers)
-                        .header(RANGE, format!("bytes={start}-{}", end - 1));
-                if let Some(validator) = &self.validator {
-                    request = request.header(IF_RANGE, validator);
-                }
+                let request = self.request(&target, start, end);
                 let response = tokio::select! {
                     response = request.send() => response?,
                     () = lease.taken.notified() => return Ok(()),
                 };
-                self.check(&response, start, &target)?;
+                match &self.mega {
+                    Some(mega) => {
+                        self.check_mega(mega, &response, end - start, &target)
+                            .await?
+                    }
+                    None => self.check(&response, start, &target)?,
+                }
                 response
             }
         };
@@ -1019,6 +1094,9 @@ impl Segmented {
                 return Ok(());
             }
             data.truncate(taken as usize);
+            if let Some(mega) = &self.mega {
+                data = mega.cipher.decrypt(offset, data).map_err(Fault::Fatal)?;
+            }
             self.ctx.limiter.acquire(taken).await;
             if tx.send(Piece { offset, data }).await.is_err() {
                 // El escritor ya devolvió su propio error, que es el que se muestra.
@@ -1028,6 +1106,62 @@ impl Segmented {
         if lease.left() > 0 {
             return Err(Fault::Retry(Error::Incomplete, None));
         }
+        Ok(())
+    }
+
+    fn request(&self, target: &Url, start: u64, end: u64) -> reqwest::RequestBuilder {
+        let last = end - 1;
+        if self.mega.is_some() {
+            // Mega quiere el tramo en la dirección, y nada de cabeceras ajenas.
+            let mut url = target.clone();
+            url.set_path(&format!("{}/{start}-{last}", target.path()));
+            return self.ctx.client.get(url);
+        }
+        let request = http::request(&self.ctx.client, &self.origin, target, &self.headers)
+            .header(RANGE, format!("bytes={start}-{last}"));
+        match &self.validator {
+            Some(validator) => request.header(IF_RANGE, validator),
+            None => request,
+        }
+    }
+
+    async fn check_mega(
+        &self,
+        mega: &MegaSource,
+        response: &Response,
+        len: u64,
+        target: &Url,
+    ) -> Result<(), Fault> {
+        let status = response.status();
+        let error = Error::Status(status.as_u16());
+        match status.as_u16() {
+            200 | 206 if response.content_length().is_none_or(|got| got == len) => Ok(()),
+            200 | 206 => Err(Fault::Retry(Error::Incomplete, None)),
+            509 => Err(Fault::Fatal(mega::quota(response.headers()))),
+            429 | 503 => {
+                let pause = http::retry_after(response.headers()).unwrap_or_default();
+                Err(Fault::Retry(error, Some(pause)))
+            }
+            code if is_transient(code) => Err(Fault::Retry(error, None)),
+            // La dirección temporal caducó: se pide otra.
+            _ => match self.renew(mega, target).await {
+                Ok(()) | Err(Error::Network(_)) => Err(Fault::Retry(error, None)),
+                Err(error) => Err(Fault::Fatal(error)),
+            },
+        }
+    }
+
+    async fn renew(&self, mega: &MegaSource, stale: &Url) -> Result<()> {
+        let _turn = mega.renewing.lock().await;
+        if *self.current.lock() != *stale {
+            return Ok(());
+        }
+        let config = &self.ctx.config;
+        let fresh = mega::resolve(&self.ctx.client, &config.mega_api, &mega.link).await?;
+        if fresh.info.etag != self.etag || fresh.info.size != Some(self.total) {
+            return Err(Error::RemoteChanged);
+        }
+        *self.current.lock() = fresh.info.final_url;
         Ok(())
     }
 

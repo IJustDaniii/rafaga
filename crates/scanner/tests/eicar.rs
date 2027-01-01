@@ -17,7 +17,7 @@ async fn defender_detects_eicar() {
     ];
     let path = dir.path().join("eicar.txt");
     std::fs::write(&path, text.concat()).unwrap();
-    let check = defender::scan(&path).await;
+    let check = defender::scan(&path, 0).await;
     println!("{}", check.detail);
     assert_eq!(check.outcome, Outcome::Danger);
     assert!(check.detail.contains("EICAR"));
@@ -30,7 +30,7 @@ async fn defender_passes_a_clean_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("limpio año & raro.txt");
     std::fs::write(&path, "hola").unwrap();
-    let check = defender::scan(&path).await;
+    let check = defender::scan(&path, 0).await;
     // Sin Defender (otro antivirus, CI) se salta, pero nunca acusa.
     let fine = matches!(check.outcome, Outcome::Ok | Outcome::Skipped);
     assert!(fine, "{}", check.detail);

@@ -37,6 +37,35 @@ export interface Download {
   error: string | null;
   warning: string | null;
   sha256: string | null;
+  /** Cuándo volverá a intentarse sola, en milisegundos. */
+  retryAt: number | null;
+  /** Conjunto del que es una parte. */
+  group: number | null;
+  annotation: Analysis | null;
+}
+
+/** Un archivo encontrado detrás de un enlace. */
+export interface Found {
+  url: string;
+  name: string;
+  size: number | null;
+}
+
+/** Varias partes que se descargan juntas y se unen al acabar. */
+export interface PartSet {
+  id: number;
+  name: string;
+  dir: string;
+  partsDir: string;
+  parts: { id: number; name: string }[];
+  phase: "downloading" | "joining" | "done" | "password" | "failed" | "blocked";
+  error: string | null;
+  notice: string | null;
+  path: string | null;
+  createdAt: number;
+  finishedAt: number | null;
+  joined: number;
+  total: number;
   annotation: Analysis | null;
 }
 
@@ -159,4 +188,20 @@ export const api = {
   shareAnswer: (id: string, accept: boolean) => invoke("share_answer", { id, accept }),
   shareCancel: (id: string) => invoke("share_cancel", { id }),
   shareClear: () => invoke("share_clear"),
+  partsState: () => invoke<PartSet[]>("parts_state"),
+  partsInspect: (url: string) => invoke<Found[]>("parts_inspect", { url }),
+  partsTitle: (names: string[]) => invoke<string>("parts_title", { names }),
+  partsCreate: (links: Found[], name: string, dir: string | null, password: string | null) =>
+    invoke<PartSet>("parts_create", { links, name, dir, password }),
+  partsAdd: (id: number, links: Found[]) => invoke("parts_add", { id, links }),
+  partsSetPassword: (id: number, password: string) =>
+    invoke("parts_set_password", { id, password }),
+  partsPause: (id: number) => invoke("parts_pause", { id }),
+  partsResume: (id: number) => invoke("parts_resume", { id }),
+  partsRetry: (id: number) => invoke("parts_retry", { id }),
+  partsRedownload: (id: number, part: number) => invoke("parts_redownload", { id, part }),
+  partsRemove: (id: number) => invoke("parts_remove", { id }),
+  partsDelete: (id: number) => invoke("parts_delete", { id }),
+  partsRescan: (id: number) => invoke("parts_rescan", { id }),
+  partsOpen: (id: number) => invoke("parts_open", { id }),
 };

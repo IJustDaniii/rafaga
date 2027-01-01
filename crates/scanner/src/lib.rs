@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod defender;
 mod error;
 mod filetype;
+mod folder;
 mod motw;
 mod quarantine;
 mod report;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
+pub use folder::scan_folder;
 pub use motw::mark_of_the_web;
 pub use quarantine::quarantine;
 pub use report::{from_lookup, Check, CheckId, Level, Outcome, Report};
@@ -68,7 +70,8 @@ pub async fn scan(
 ) -> Report {
     let defender = async {
         if options.defender {
-            Some(defender::scan(path).await)
+            let size = std::fs::metadata(path).map_or(0, |m| m.len());
+            Some(defender::scan(path, size).await)
         } else {
             None
         }
@@ -123,7 +126,7 @@ fn local_checks(path: &Path, rules: &Path, options: &ScanOptions) -> Vec<Check> 
         checks.extend(signature::check(path));
     }
     if options.yara {
-        checks.push(yara::check(path, rules));
+        checks.push(yara::Ruleset::load(rules).check(path));
     }
     checks
 }

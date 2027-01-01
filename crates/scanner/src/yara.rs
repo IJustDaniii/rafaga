@@ -11,9 +11,26 @@ use crate::{extension, file_name};
 const MAX_SIZE: u64 = 512 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-pub fn check(path: &Path, dir: &Path) -> Check {
+/// Las reglas ya preparadas, para mirar varios archivos con ellas.
+pub struct Ruleset {
+    rules: Rules,
+    /// Archivos de reglas con errores.
+    broken: Vec<String>,
+}
+
+impl Ruleset {
+    pub fn load(dir: &Path) -> Self {
+        let (rules, broken) = compile(dir);
+        Self { rules, broken }
+    }
+
+    pub fn check(&self, path: &Path) -> Check {
+        check(path, &self.rules, &self.broken)
+    }
+}
+
+fn check(path: &Path, rules: &Rules, broken: &[String]) -> Check {
     let id = CheckId::Yara;
-    let (rules, broken) = compile(dir);
     let count = rules.iter().len();
     if count == 0 {
         return Check::skipped(id, "No hay reglas YARA en la carpeta de reglas");
@@ -21,7 +38,7 @@ pub fn check(path: &Path, dir: &Path) -> Check {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SIZE) {
         return Check::skipped(id, "Demasiado grande para las reglas YARA (más de 512 MB)");
     }
-    let mut scanner = Scanner::new(&rules);
+    let mut scanner = Scanner::new(rules);
     scanner.set_timeout(TIMEOUT);
     let results = match scanner.scan_file(path) {
         Ok(results) => results,
@@ -93,6 +110,10 @@ fn compile(dir: &Path) -> (Rules, Vec<String>) {
 mod tests {
     use super::*;
     use crate::report::Outcome;
+
+    fn check(path: &Path, dir: &Path) -> Check {
+        Ruleset::load(dir).check(path)
+    }
 
     #[test]
     fn rules_from_folder() {

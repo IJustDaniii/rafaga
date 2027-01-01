@@ -1,0 +1,28 @@
+[package]
+name = "rafaga-parts"
+description = "Descargas repartidas en varios archivos que Ráfaga junta al terminar"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+parking_lot = "0.13.0"
+rafaga-core = { path = "../core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "deflate", "lz4", "ppmd", "zstd"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "sync"] }
+tracing = "0.1.45"
+unrar_sys = "0.5.8"
+zip = { version = "9.10.0", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+
+[dev-dependencies]
+aes = "0.9.4"
+ctr = "0.10.1"
+base64 = "0.23.1"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

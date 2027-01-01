@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::engine::Progress;
 use crate::error::{Error, Result};
+use crate::mega::{Cipher, Mac};
 use crate::state::PartState;
 
 const REORDER_BUDGET: usize = 48 * 1024 * 1024;
@@ -35,16 +36,25 @@ pub struct Writer {
     pub progress: Arc<Progress>,
     /// Dónde y con qué guardar el avance; `None` si no se puede reanudar.
     pub state: Option<(PathBuf, PartState)>,
+    /// En los archivos de Mega, para comprobar su código de integridad.
+    pub cipher: Option<Cipher>,
+}
+
+/// Lo que se sabe del archivo desde el inicio hasta el primer hueco.
+pub struct Hashed {
+    pub len: u64,
+    pub sha256: String,
+    /// `false` si no coincide con el código que dio el servidor.
+    pub intact: bool,
 }
 
 impl Writer {
-    /// Consume trozos hasta que se cierran todos los emisores. Devuelve el
-    /// SHA-256 de lo que haya desde el inicio sin huecos y cuántos bytes abarca.
-    pub fn run(mut self, mut pieces: mpsc::Receiver<Piece>) -> Result<(u64, String)> {
-        let mut hasher = match &self.state {
-            Some((_, state)) => StreamHasher::resume(state, REORDER_BUDGET),
-            None => StreamHasher::new(REORDER_BUDGET),
-        };
+    /// Consume trozos hasta que se cierran todos los emisores.
+    pub fn run(mut self, mut pieces: mpsc::Receiver<Piece>) -> Result<Hashed> {
+        let mut hasher = StreamHasher::new(REORDER_BUDGET, self.cipher.as_ref());
+        if let Some((_, state)) = &self.state {
+            hasher.resume(state);
+        }
         let mut last_save = Instant::now();
         let mut saving: Option<JoinHandle<Result<()>>> = None;
         while let Some(piece) = pieces.blocking_recv() {
@@ -68,7 +78,11 @@ impl Writer {
         if let Some(snapshot) = self.snapshot(&hasher)? {
             snapshot.save()?;
         }
-        Ok((hasher.pos, hasher.hex()))
+        Ok(Hashed {
+            len: hasher.pos,
+            sha256: hasher.hex(),
+            intact: hasher.mac.as_ref().is_none_or(Mac::matches),
+        })
     }
 
     /// Avance actual. Los bytes que cita ya se han escrito en el archivo.
@@ -79,6 +93,11 @@ impl Writer {
         state.done = self.progress.done.lock().pairs();
         state.hashed = hasher.pos;
         state.hash_state = STANDARD.encode(hasher.hasher.serialize());
+        state.mac_state = hasher
+            .mac
+            .as_ref()
+            .map(|mac| STANDARD.encode(mac.save()))
+            .unwrap_or_default();
         Ok(Some(Snapshot {
             file: self.file.try_clone()?,
             target: target.clone(),
@@ -111,6 +130,7 @@ fn finish_saving(saving: Option<JoinHandle<Result<()>>>) -> Result<()> {
 
 struct StreamHasher {
     hasher: Sha256,
+    mac: Option<Mac>,
     pos: u64,
     pending: BTreeMap<u64, Bytes>,
     pending_bytes: usize,
@@ -120,9 +140,10 @@ struct StreamHasher {
 }
 
 impl StreamHasher {
-    fn new(budget: usize) -> Self {
+    fn new(budget: usize, cipher: Option<&Cipher>) -> Self {
         Self {
             hasher: Sha256::new(),
+            mac: cipher.map(Mac::new),
             pos: 0,
             pending: BTreeMap::new(),
             pending_bytes: 0,
@@ -131,23 +152,28 @@ impl StreamHasher {
         }
     }
 
-    fn resume(state: &PartState, budget: usize) -> Self {
-        let mut this = Self::new(budget);
+    /// Sigue donde se quedó. Si el estado guardado no sirve, se relee todo de disco.
+    fn resume(&mut self, state: &PartState) {
         let saved = STANDARD
             .decode(&state.hash_state)
             .ok()
             .and_then(|raw| SerializedState::<Sha256>::try_from(raw.as_slice()).ok())
             .and_then(|raw| Sha256::deserialize(&raw).ok());
-        if let Some(hasher) = saved {
-            this.hasher = hasher;
-            this.pos = state.hashed;
+        let mac_restored = match &mut self.mac {
+            Some(mac) => STANDARD
+                .decode(&state.mac_state)
+                .is_ok_and(|raw| mac.restore(state.hashed, &raw)),
+            None => true,
+        };
+        if let Some(hasher) = saved.filter(|_| mac_restored) {
+            self.hasher = hasher;
+            self.pos = state.hashed;
         }
         for &(start, end) in &state.done {
-            if end > this.pos {
-                this.on_disk.insert(start.max(this.pos), end);
+            if end > self.pos {
+                self.on_disk.insert(start.max(self.pos), end);
             }
         }
-        this
     }
 
     fn feed(&mut self, piece: Piece, file: &File) -> Result<()> {
@@ -196,6 +222,9 @@ impl StreamHasher {
 
     fn absorb(&mut self, data: &[u8]) {
         self.hasher.update(data);
+        if let Some(mac) = &mut self.mac {
+            mac.update(data);
+        }
         self.pos += data.len() as u64;
     }
 
@@ -241,13 +270,13 @@ mod tests {
     fn hash_is_right_out_of_order_and_over_budget() {
         let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
         let expected = {
-            let mut whole = StreamHasher::new(0);
+            let mut whole = StreamHasher::new(0, None);
             whole.absorb(&data);
             whole.hex()
         };
         for budget in [0, 30_000, usize::MAX] {
             let file = tempfile::tempfile().unwrap();
-            let mut hasher = StreamHasher::new(budget);
+            let mut hasher = StreamHasher::new(budget, None);
             let mut order: Vec<usize> = (0..data.len().div_ceil(10_000)).collect();
             fastrand::Rng::with_seed(7).shuffle(&mut order);
             for i in order {

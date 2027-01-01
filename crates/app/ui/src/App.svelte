@@ -2,15 +2,17 @@
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount, tick } from "svelte";
-  import { api, type Download, type Prefs, type ShareState, type Transfer, type UpdateInfo, type ExtensionStatus } from "./api";
+  import { api, type Download, type PartSet, type Prefs, type ShareState, type Transfer, type UpdateInfo, type ExtensionStatus } from "./api";
   import Ask, { type Question } from "./Ask.svelte";
   import { bytes, folderName, links } from "./format";
   import Icon from "./Icon.svelte";
+  import Parts from "./Parts.svelte";
   import Row from "./Row.svelte";
   import Send from "./Send.svelte";
   import Settings from "./Settings.svelte";
 
   let items = $state<Download[]>([]);
+  let sets = $state<PartSet[]>([]);
   let prefs = $state<Prefs | null>(null);
   let inSettings = $state(false);
   let text = $state("");
@@ -19,7 +21,7 @@
   let problem = $state("");
   let question = $state<Question | null>(null);
   let field = $state<HTMLInputElement>();
-  let tab = $state<"downloads" | "send">("downloads");
+  let tab = $state<"downloads" | "parts" | "send">("downloads");
   let share = $state<ShareState>({ name: "", contacts: [], transfers: [], running: false });
   let update = $state<UpdateInfo | null>(null);
   let version = $state("");
@@ -30,7 +32,12 @@
   const staleExtensions = $derived(extension?.folders.filter((f) => f.outdated) ?? []);
 
   const speed = $derived(items.reduce((sum, item) => sum + item.speed, 0));
-  const finished = $derived(items.some((item) => item.status === "finished"));
+  /** Las partes salen en su pestaña, dentro de su conjunto. */
+  const loose = $derived(items.filter((item) => !sets.some((set) => set.id === item.group)));
+  const waiting = $derived(
+    sets.filter((set) => ["password", "failed", "blocked"].includes(set.phase)).length,
+  );
+  const finished = $derived(loose.some((item) => item.status === "finished"));
   const folder = $derived(dir ?? prefs?.downloads.downloadDir ?? "");
   const offers = $derived(
     share.transfers.filter((t) => t.direction === "in" && t.phase === "pending").length,
@@ -46,7 +53,7 @@
   }
 
   async function reload() {
-    items = await api.list();
+    [items, sets] = await Promise.all([api.list(), api.partsState()]);
   }
 
   async function checkExtension() {
@@ -85,6 +92,14 @@
       }),
       listen<number>("quitada", ({ payload }) => {
         items = items.filter((item) => item.id !== payload);
+      }),
+      listen<PartSet>("conjunto", ({ payload }) => {
+        const index = sets.findIndex((set) => set.id === payload.id);
+        if (index >= 0) sets[index] = payload;
+        else sets.unshift(payload);
+      }),
+      listen<number>("conjunto-quitado", ({ payload }) => {
+        sets = sets.filter((set) => set.id !== payload);
       }),
       listen("recargar", () => void reload().catch(fail)),
       listen<Transfer>("envio", ({ payload }) => {
@@ -136,8 +151,10 @@
     }
   }
 
+  const pickFolder = (from: string) => open({ directory: true, defaultPath: from });
+
   async function pick() {
-    const chosen = await open({ directory: true, defaultPath: folder });
+    const chosen = await pickFolder(folder);
     if (chosen) dir = chosen;
   }
 
@@ -163,6 +180,9 @@
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "downloads"} onclick={() => (tab = "downloads")}>
           Descargas
+        </button>
+        <button role="tab" aria-selected={tab === "parts"} onclick={() => (tab = "parts")}>
+          Descarga por partes{#if waiting}<span class="badge" title="Conjuntos que te necesitan">{waiting}</span>{/if}
         </button>
         <button role="tab" aria-selected={tab === "send"} onclick={() => (tab = "send")}>
           Enviar{#if offers}<span class="badge" title="Ofertas esperando respuesta">{offers}</span>{/if}
@@ -196,9 +216,9 @@
     </form>
 
     <main>
-      {#if items.length}
+      {#if loose.length}
         <ul>
-          {#each items as item (item.id)}
+          {#each loose as item (item.id)}
             <Row {item} {act} ask={(q) => (question = q)} />
           {/each}
         </ul>
@@ -218,6 +238,8 @@
         </div>
       {/if}
     </main>
+    {:else if tab === "parts"}
+      <Parts {items} {sets} folder={prefs?.downloads.downloadDir ?? ""} {act} ask={(q) => (question = q)} pick={pickFolder} />
     {:else}
       <Send {share} refresh={reloadShare} {fail} ask={(q) => (question = q)} />
     {/if}

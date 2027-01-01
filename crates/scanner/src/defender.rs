@@ -10,6 +10,8 @@ use crate::report::{Check, CheckId};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Lo que se añade por cada GB: un juego entero necesita más tiempo.
+const TIMEOUT_PER_GB: Duration = Duration::from_secs(60);
 
 /// Busca la versión más reciente de `MpCmdRun.exe`.
 pub fn locate() -> Option<PathBuf> {
@@ -38,9 +40,11 @@ fn version(name: &str) -> Option<Vec<u32>> {
     name.split(['.', '-']).map(|n| n.parse().ok()).collect()
 }
 
-pub async fn scan(path: &Path) -> Check {
+/// Analiza un archivo o una carpeta que ocupa `size` bytes.
+pub async fn scan(path: &Path, size: u64) -> Check {
     let id = CheckId::Defender;
-    match run(path).await {
+    let gigabytes = u32::try_from(size >> 30).unwrap_or(u32::MAX);
+    match run(path, TIMEOUT + TIMEOUT_PER_GB.saturating_mul(gigabytes)).await {
         Ok(None) => Check::ok(id, "Microsoft Defender no encontró amenazas"),
         Ok(Some(threat)) => Check::danger(id, format!("Microsoft Defender detectó {threat}")),
         Err(error) => Check::skipped(id, error.to_string()),
@@ -48,7 +52,7 @@ pub async fn scan(path: &Path) -> Check {
 }
 
 /// Devuelve el nombre de la amenaza, si la hay.
-async fn run(path: &Path) -> Result<Option<String>> {
+async fn run(path: &Path, timeout: Duration) -> Result<Option<String>> {
     let exe = locate().ok_or(Error::DefenderMissing)?;
     // Argumentos sueltos, sin shell: un nombre de archivo raro no inyecta nada.
     let child = Command::new(exe)
@@ -61,7 +65,7 @@ async fn run(path: &Path) -> Result<Option<String>> {
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(TIMEOUT, child)
+    let output = tokio::time::timeout(timeout, child)
         .await
         .map_err(|_| Error::Timeout)??;
     interpret(&output, other_antivirus_active)
