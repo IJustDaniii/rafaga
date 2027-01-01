@@ -42,7 +42,8 @@ Las carreras entre conexiones solo fallan a veces: repite las pruebas del motor 
 - `cargo test -p rafaga-share --release -- --ignored grande` mueve un archivo de más de 4 GB.
 - `scripts/publicar.ps1` crea el instalador en `dist/`; `scripts/instalar.ps1` instala en
   este PC. La versión está en `Cargo.toml` y en `crates/app/tauri.conf.json`.
-- Publicar: sube la versión, escribe `docs/versiones/<versión>.md` y empuja la etiqueta `v<versión>`.
+- Publicar: sube la versión, escribe `docs/versiones/<versión>.md` y crea la etiqueta `v<versión>`
+  (las sesiones en la nube no pueden: Dani la crea en la web con *Releases → Draft a new release*).
   `.github/workflows/publicar.yml` prueba en Windows, compila y crea la release. También prueba las
   ramas `claude/**`. `scripts/pruebas/partes.mjs` junta unas partes de muestra con la ventana real.
 - `tauri build` modifica `crates/app/Cargo.toml`: deshazlo antes del commit.

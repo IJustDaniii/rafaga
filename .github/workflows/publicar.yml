@@ -80,6 +80,11 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           (cd dist && sha256sum -c <(tr -d '\r' < SHA256SUMS.txt))
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ráfaga $version" \
-            --notes-file "docs/versiones/$version.md" \
-            "dist/Rafaga-$version-instalador.exe" "dist/Rafaga-$version-extension.zip" dist/SHA256SUMS.txt
+          archivos=("dist/Rafaga-$version-instalador.exe" "dist/Rafaga-$version-extension.zip" dist/SHA256SUMS.txt)
+          # Al crear la etiqueta desde la web, la versión ya existe y solo faltan los archivos.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${archivos[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Ráfaga $version" \
+              --notes-file "docs/versiones/$version.md" "${archivos[@]}"
+          fi
