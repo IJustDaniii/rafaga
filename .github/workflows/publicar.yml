@@ -46,6 +46,10 @@ jobs:
           $app = Get-ChildItem $env:LOCALAPPDATA -Recurse -Depth 2 -Filter Rafaga.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $app) { throw 'No aparece Rafaga.exe tras instalar' }
           "Instalada en $($app.FullName)"
+          # Aquí WebView2 no hace caso a la variable que usa aislada.ps1, pero sí a la directiva.
+          $clave = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $clave -Force | Out-Null
+          New-ItemProperty $clave -Name 'Prueba-a.exe' -Value '--remote-debugging-port=9341' -Force | Out-Null
           ./scripts/pruebas/aislada.ps1 a -Puerto 9341 -Programa $app.FullName
           node scripts/pruebas/partes.mjs 9341 dist/captura.png
           $codigo = $LASTEXITCODE
