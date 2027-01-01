@@ -4818,8 +4818,10 @@ dependencies = [
 name = "rafaga-core"
 version = "1.2.1"
 dependencies = [
+ "aes",
  "base64 0.23.1",
  "bytes",
+ "ctr",
  "fastrand",
  "futures-util",
  "httpdate",

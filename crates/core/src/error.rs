@@ -20,6 +20,19 @@ pub enum Error {
     RangeIgnored,
     #[error("El servidor devolvió algo distinto de lo que vio el navegador")]
     Unexpected,
+    #[error("El enlace de Mega está incompleto: tiene que llevar la clave, lo que va detrás de #")]
+    MegaLink,
+    #[error("Es una carpeta de Mega con varios archivos: pégala en «Descarga por partes»")]
+    MegaFolder,
+    #[error("Mega dice que el archivo ya no existe o que lo han retirado")]
+    MegaGone,
+    #[error("La clave del enlace de Mega no es correcta")]
+    MegaKey,
+    #[error("Mega respondió con un error ({0}). Vuelve a probar en unos minutos")]
+    Mega(i64),
+    /// Cuánto falta para poder seguir.
+    #[error("Se agotó la cuota gratuita de descarga de Mega")]
+    MegaQuota(std::time::Duration),
     #[error("{}", describe_io(.0))]
     Io(#[from] io::Error),
     #[error("El archivo quedó incompleto")]

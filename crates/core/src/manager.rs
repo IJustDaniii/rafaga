@@ -18,11 +18,14 @@ use crate::error::{Error, Result};
 use crate::filename::Category;
 use crate::http::{self, RemoteInfo, RequestHeaders};
 use crate::limiter::RateLimiter;
+use crate::mega::{self, Found};
 use crate::{secret, state};
 
 const TICK: Duration = Duration::from_millis(250);
 /// Partes en que se resume el progreso para dibujarlo.
 const BUCKETS: usize = 80;
+/// Cada cuánto se mira el reloj al esperar por la cuota de Mega.
+const CLOCK: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -106,6 +109,12 @@ pub struct Download {
     pub sha256: Option<String>,
     pub created_at: u64,
     pub finished_at: Option<u64>,
+    /// Si falló por algo que se arregla esperando, cuándo volverá a intentarse sola.
+    #[serde(default)]
+    pub retry_at: Option<u64>,
+    /// Conjunto del que es una parte.
+    #[serde(default)]
+    pub group: Option<u64>,
     /// Datos de quien usa el motor (por ejemplo, el veredicto del análisis).
     #[serde(default)]
     pub annotation: Option<serde_json::Value>,
@@ -127,6 +136,8 @@ pub struct AddRequest {
     /// Carpeta elegida para esta descarga.
     pub dir: Option<PathBuf>,
     pub file_name: Option<String>,
+    /// Conjunto del que es una parte.
+    pub group: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,6 +218,11 @@ impl Manager {
                 store,
             }),
         };
+        for download in manager.list() {
+            if let Some(at) = download.retry_at {
+                manager.retry_later(download.id, at);
+            }
+        }
         manager.pump();
         Ok(manager)
     }
@@ -250,15 +266,46 @@ impl Manager {
 
     /// Consulta un enlace sin añadirlo a la cola.
     pub async fn probe(&self, url: &str, headers: &RequestHeaders) -> Result<RemoteInfo> {
-        http::probe(&self.shared.client, &http::parse_url(url)?, headers).await
+        let url = http::parse_url(url)?;
+        let Shared { client, config, .. } = &*self.shared;
+        match mega::parse(&url) {
+            Some(link) => Ok(mega::resolve(client, &config.mega_api, &link?).await?.info),
+            None => http::probe(client, &url, headers).await,
+        }
+    }
+
+    /// Qué archivos hay detrás de un enlace. Casi siempre es uno; una carpeta
+    /// de Mega puede traer varios.
+    pub async fn inspect(&self, url: &str) -> Result<Vec<Found>> {
+        let parsed = http::parse_url(url)?;
+        if let Some(Ok(mega::Link::Folder {
+            folder,
+            key,
+            inside,
+        })) = mega::parse(&parsed)
+        {
+            let Shared { client, config, .. } = &*self.shared;
+            return mega::files(client, &config.mega_api, &folder, &key, inside.as_deref()).await;
+        }
+        let info = self.probe(url, &RequestHeaders::default()).await?;
+        Ok(vec![Found {
+            url: parsed.into(),
+            name: info.file_name,
+            size: info.size,
+        }])
     }
 
     pub fn add(&self, request: AddRequest) -> Result<Download> {
         let url = http::parse_url(&request.url)?;
-        let provisional = request
-            .file_name
-            .clone()
-            .unwrap_or_else(|| crate::filename::from_response(None, &url, &url, None));
+        let mega = mega::parse(&url).transpose()?;
+        if matches!(mega, Some(mega::Link::Folder { .. })) {
+            return Err(Error::MegaFolder);
+        }
+        let provisional = match &request.file_name {
+            Some(name) => name.clone(),
+            None if mega.is_some() => "Archivo de Mega".into(),
+            None => crate::filename::from_response(None, &url, &url, None),
+        };
         let download = {
             let mut inner = self.shared.inner.lock();
             let id = inner.next_id;
@@ -282,6 +329,8 @@ impl Manager {
                 sha256: None,
                 created_at: now(),
                 finished_at: None,
+                retry_at: None,
+                group: request.group,
                 annotation: None,
             };
             inner.items.push(Item {
@@ -330,6 +379,8 @@ impl Manager {
                 sha256: Some(sha256),
                 created_at: now(),
                 finished_at: Some(now()),
+                retry_at: None,
+                group: None,
                 annotation: None,
             };
             inner.items.push(Item {
@@ -369,6 +420,7 @@ impl Manager {
                 item.download.status = Status::Queued;
                 item.download.error = None;
                 item.download.warning = None;
+                item.download.retry_at = None;
             }
             None => {}
         })
@@ -394,11 +446,12 @@ impl Manager {
         Ok(())
     }
 
-    /// Quita de la lista todas las terminadas.
+    /// Quita de la lista todas las terminadas, menos las que son parte de un conjunto.
     pub fn clear_finished(&self) {
         let ids: Vec<u64> = {
             let mut inner = self.shared.inner.lock();
-            let done = |i: &Item| i.download.status == Status::Finished;
+            let done =
+                |i: &Item| i.download.status == Status::Finished && i.download.group.is_none();
             let ids = inner
                 .items
                 .iter()
@@ -439,6 +492,21 @@ impl Manager {
         let mut active = self.shared.running.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(10), active.wait_for(|&n| n == 0)).await;
         self.save();
+    }
+
+    /// Vuelve a ponerla en la cola cuando llegue la hora, si nadie la tocó antes.
+    fn retry_later(&self, id: u64, at: u64) {
+        let manager = self.clone();
+        self.shared.runtime.spawn(async move {
+            // A ratos cortos: si el equipo se suspende, lo que cuenta es el reloj.
+            while let Some(left) = at.checked_sub(now()).filter(|&left| left > 0) {
+                tokio::time::sleep(Duration::from_millis(left).min(CLOCK)).await;
+            }
+            let waiting = |d: Download| d.status == Status::Failed && d.retry_at == Some(at);
+            if manager.get(id).is_some_and(waiting) {
+                let _ = manager.resume(id);
+            }
+        });
     }
 
     fn edit(&self, id: u64, change: impl FnOnce(&mut Item)) -> Result<()> {
@@ -610,6 +678,7 @@ impl Manager {
 
     fn finish(&self, id: u64, result: Result<engine::Completed>, progress: &Progress) {
         let mut removed = None;
+        let mut retry_at = None;
         let event = {
             let mut inner = self.shared.inner.lock();
             let Ok(index) = inner.index(id) else { return };
@@ -644,6 +713,10 @@ impl Manager {
                     tracing::warn!(id, %error, "descarga fallida");
                     d.status = Status::Failed;
                     d.error = Some(error.to_string());
+                    if let Error::MegaQuota(wait) = error {
+                        retry_at = Some(now() + wait.as_millis() as u64);
+                        d.retry_at = retry_at;
+                    }
                     false
                 }
             };
@@ -662,6 +735,9 @@ impl Manager {
             None => {
                 self.save();
                 self.emit(event);
+                if let Some(at) = retry_at {
+                    self.retry_later(id, at);
+                }
             }
         }
     }

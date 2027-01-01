@@ -9,8 +9,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes = "0.9.4"
 base64 = "0.23.1"
 bytes = "1.12.2"
+ctr = "0.10.1"
 fastrand = "2.5.0"
 futures-util = "0.3.34"
 httpdate = "1.0.4"

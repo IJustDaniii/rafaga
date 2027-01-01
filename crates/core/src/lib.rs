@@ -9,6 +9,7 @@ mod filename;
 mod http;
 mod limiter;
 mod manager;
+mod mega;
 mod pacer;
 mod ranges;
 mod secret;
@@ -21,6 +22,7 @@ pub use filename::{sanitize_file_name, Category};
 pub use http::{build_client, probe, Expectation, RemoteInfo, RequestHeaders};
 pub use limiter::RateLimiter;
 pub use manager::{AddRequest, Download, Event, Manager, Settings, Status};
+pub use mega::Found;
 pub use state::write_atomic;
 
 /// Piezas de bajo nivel que usan los tests de integración y el benchmark.
