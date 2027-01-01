@@ -9,6 +9,8 @@ extensión Chromium. El uso, la arquitectura y las decisiones están en `README.
 
 ## Estado (01-01-2027)
 
+- 1.4.0: juntar partes que ya están en el PC (`crates/parts/src/local.rs`). Son del usuario: solo se
+  leen (`keep` en `join.rs`). Se analiza el resultado, no cada parte.
 - 1.3.0: pestaña «Descarga por partes» (`crates/parts`, `crates/app/src/partes.rs`, `Parts.svelte`
   y `PartCard.svelte`) y enlaces de Mega en el motor (`crates/core/src/mega.rs`). Hecha y probada
   en Linux con Wine y un Mega simulado. **Falta probar con enlaces reales de Mega**,

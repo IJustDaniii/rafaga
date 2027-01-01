@@ -31,7 +31,9 @@ Para lo que viene partido en varios archivos de **Mega** (o de otra web con enla
    el de la carpeta de Mega, basta pegar una vez: se reparten solos.
 2. Debajo de cada enlace sale el archivo detectado y su tamaño. Si por los nombres se ve que
    falta una parte o hay una repetida, lo dice antes de descargar nada.
-3. **Descargar y juntar**. Si el comprimido tiene contraseña, ponla ahí o cuando la pida.
+3. Las partes que ya tengas en el PC se añaden con **Elegir las que ya tengo en el PC**: basta con
+   elegir una y encuentra las demás de su carpeta. Solo se leen: no se mueven ni se borran.
+4. **Descargar y juntar**, o **Juntar** si ya están todas en el PC. Si el comprimido tiene contraseña, ponla ahí o cuando la pida.
 
 Cuando están todas y el análisis de cada una ha terminado, las junta y analiza el resultado:
 
@@ -45,7 +47,8 @@ Cuando están todas y el análisis de cada una ha terminado, las junta y analiza
 
 Trabaja en una carpeta aparte, *«Nombre (juntando)»*, que solo pasa a su sitio si todo salió
 bien y las sumas de comprobación cuadran. No pisa nada que ya exista, no escribe fuera de su
-carpeta, no ejecuta nada y no toca las partes: se borran solo con **Borrar las partes**. Si una
+carpeta, no ejecuta nada y no toca las partes: se borran solo con **Borrar las partes**, y las
+que ya eran tuyas, nunca. Si una
 llegó mal, se puede descargar otra vez sin repetir las demás. Con una parte en rojo no se junta.
 
 Hace falta cerca del doble de sitio: las partes y lo que sale de ellas. Mega limita cuánto se

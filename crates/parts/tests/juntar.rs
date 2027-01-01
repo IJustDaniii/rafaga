@@ -1,7 +1,7 @@
 //! Juntar partes hechas con WinRAR y 7-Zip de verdad (`tests/datos`).
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -56,6 +56,7 @@ fn tree(root: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
 struct Case {
     dir: TempDir,
     files: Vec<(String, PathBuf)>,
+    keep: HashSet<usize>,
     progress: Progress,
     free: u64,
 }
@@ -67,6 +68,7 @@ impl Case {
         Self {
             dir,
             files: Vec::new(),
+            keep: HashSet::new(),
             progress: Progress::default(),
             free: u64::MAX,
         }
@@ -109,6 +111,7 @@ impl Case {
     fn join(&self, password: Option<&str>) -> Result<Joined, Error> {
         let result = join(&Job {
             files: &self.files,
+            keep: &self.keep,
             dest: &self.dest(),
             name: "Mi juego",
             work: &self.dir.path().join("descargas").join("provisional"),
@@ -340,6 +343,7 @@ fn a_folder_that_was_there_is_never_deleted() {
     fs::write(work.join("mío.txt"), "x").unwrap();
     let result = join(&Job {
         files: &case.files,
+        keep: &case.keep,
         dest: &case.dest(),
         name: "Mi juego",
         work: &work,
@@ -426,4 +430,24 @@ fn zip_with(name: &str) -> Vec<u8> {
     zip.start_file(name, options).unwrap();
     zip.write_all(b"hola").unwrap();
     zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn files_of_the_user_are_never_moved() {
+    let mut case = Case::of("nuevos");
+    case.add("notas.txt", b"mias");
+    case.keep = (0..4).collect();
+    let before = tree(&case.dir.path().join("partes"));
+    let joined = case.join(None).unwrap();
+    assert!(joined.moved.is_empty());
+    assert!(joined.notice.unwrap().contains("notas.txt"));
+    assert_eq!(tree(&joined.path), game());
+    assert_eq!(tree(&case.dir.path().join("partes")), before);
+
+    // Sin ninguna parte no hay nada que juntar, y no se crea nada.
+    let mut case = Case::empty();
+    case.add("notas.txt", b"mias");
+    case.keep = HashSet::from([0]);
+    assert!(matches!(case.join(None), Err(Error::NothingToJoin)));
+    assert!(!case.dest().exists());
 }

@@ -93,6 +93,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         share_clear,
         parts_state,
         parts_inspect,
+        parts_local,
         parts_title,
         parts_create,
         parts_add,
@@ -351,6 +352,12 @@ async fn parts_inspect(app: AppState<'_>, url: String) -> Reply<Vec<Found>> {
     Ok(app.manager.inspect(&url).await?)
 }
 
+/// Los archivos elegidos y las demás partes que haya en su carpeta.
+#[tauri::command(async)]
+fn parts_local(paths: Vec<PathBuf>) -> Reply<Vec<rafaga_parts::LocalFile>> {
+    Ok(rafaga_parts::find_local(&paths)?)
+}
+
 /// Nombre propuesto para el conjunto. Falla si se ve que falta una parte.
 #[tauri::command]
 fn parts_title(names: Vec<String>) -> Reply<String> {
@@ -362,6 +369,7 @@ fn parts_title(names: Vec<String>) -> Reply<String> {
 async fn parts_create(
     app: AppState<'_>,
     links: Vec<Found>,
+    files: Vec<PathBuf>,
     name: String,
     dir: Option<PathBuf>,
     password: Option<String>,
@@ -371,6 +379,7 @@ async fn parts_create(
     }
     Ok(app.parts.create(rafaga_parts::NewSet {
         links,
+        files,
         name,
         dir,
         password,
@@ -378,8 +387,8 @@ async fn parts_create(
 }
 
 #[tauri::command]
-fn parts_add(app: AppState, id: u64, links: Vec<Found>) -> Reply {
-    Ok(app.parts.add_parts(id, links)?)
+fn parts_add(app: AppState, id: u64, links: Vec<Found>, files: Vec<PathBuf>) -> Reply {
+    Ok(app.parts.add_parts(id, links, &files)?)
 }
 
 #[tauri::command]
@@ -429,14 +438,20 @@ fn parts_rescan(handle: AppHandle, app: AppState, id: u64) -> Reply {
 #[tauri::command]
 fn parts_open(app: AppState, id: u64) -> Reply {
     let set = app.parts.get(id)?;
-    let path = set.path.unwrap_or(set.parts_dir);
+    // Sin nada descargado no hay carpeta de partes: vale la de las del usuario.
+    let own = set.parts.iter().find_map(|p| p.path.as_deref()?.parent());
+    let path = match (&set.path, own) {
+        (Some(path), _) => path.as_path(),
+        (None, Some(own)) if !set.parts_dir.exists() => own,
+        _ => &set.parts_dir,
+    };
     if !path.exists() {
         return Err(Error::Missing);
     }
     if path.is_dir() {
         shell::open(path)?;
     } else {
-        shell::reveal(&path)?;
+        shell::reveal(path)?;
     }
     Ok(())
 }

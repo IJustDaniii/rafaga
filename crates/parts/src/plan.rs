@@ -1,6 +1,6 @@
 //! Deduce del nombre de los archivos cuáles van juntos, en qué orden y si falta alguno.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rafaga_core::{sanitize_file_name, split_extension};
 
@@ -96,6 +96,27 @@ pub fn plan(names: &[String]) -> Result<Vec<Group>> {
         group.members = numbers.into_values().collect();
     }
     Ok(groups)
+}
+
+/// Cuáles de `others` son las partes que les faltan a `chosen`. Si una está
+/// repetida, gana la de nombre más corto: la otra será una copia.
+pub fn companions(chosen: &[String], others: &[String]) -> Vec<usize> {
+    let part = |name: &String| {
+        let (stem, extension) = split_extension(name);
+        let part = parse(name).or_else(|| match extension.to_ascii_lowercase().as_str() {
+            ".rar" => Some(Part::new(Kind::Rar, stem, 1)),
+            ".zip" => Some(Part::new(Kind::SpannedZip, stem, u32::MAX)),
+            _ => None,
+        })?;
+        let set = (part.kind, part.new_style, part.base.to_lowercase());
+        Some((set, part.number))
+    };
+    let mut have: BTreeSet<_> = chosen.iter().filter_map(part).collect();
+    let sets: BTreeSet<_> = have.iter().map(|(set, _)| set.clone()).collect();
+    let mut order: Vec<usize> = (0..others.len()).collect();
+    order.sort_by_key(|&i| (others[i].len(), &others[i]));
+    order.retain(|&i| part(&others[i]).is_some_and(|p| sets.contains(&p.0) && have.insert(p)));
+    order
 }
 
 /// Huecos en la numeración. La última parte no se echa en falta aquí: por los

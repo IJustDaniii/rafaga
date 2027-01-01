@@ -6,14 +6,25 @@
     text: string;
     state: "empty" | "looking" | "ready" | "error";
     found: Found | null;
+    /** Ya estaba en el PC: `text` es su ruta. */
+    local: boolean;
     error: string;
   }
 
   const MAX = 500;
   let nextKey = 0;
-  const empty = (): Slot => ({ key: nextKey++, text: "", state: "empty", found: null, error: "" });
+  const empty = (): Slot => ({
+    key: nextKey++,
+    text: "",
+    state: "empty",
+    found: null,
+    local: false,
+    error: "",
+  });
   const blank = () => ({
     slots: [empty(), empty()],
+    /** El usuario ha dicho cuántas son. */
+    counted: false,
     dir: null as string | null,
     password: "",
   });
@@ -39,6 +50,7 @@
 </script>
 
 <script lang="ts">
+  import { open } from "@tauri-apps/plugin-dialog";
   import { api, type Download, type PartSet } from "./api";
   import type { Question } from "./Ask.svelte";
   import { bytes, folderName, partLinks } from "./format";
@@ -72,13 +84,17 @@
       ? draft.slots.flatMap((slot) => slot.found ?? [])
       : null,
   );
+  /** Todas están ya en el PC: no hay nada que descargar. */
+  const onPc = $derived(!!ready && draft.slots.every((slot) => slot.local));
   const names = $derived(JSON.stringify(ready?.map((found) => found.name) ?? []));
   const size = $derived(ready?.reduce((sum, found) => sum + (found.size ?? 0), 0) ?? 0);
   const summary = $derived(
     `${title ? "· " : ""}${ready?.length === 1 ? "1 parte" : `${ready?.length} partes`}` +
-      (size
-        ? ` · ${bytes(size)}. Necesitarás más o menos el doble libre en el disco: las partes y lo que sale de juntarlas.`
-        : ""),
+      (!size
+        ? ""
+        : onPc
+          ? ` · ${bytes(size)}. Hace falta sitio para lo que salga de juntarlas. Tus archivos no se tocan.`
+          : ` · ${bytes(size)}. Necesitarás más o menos el doble libre en el disco: las partes y lo que sale de juntarlas.`),
   );
   const detected = $derived(draft.slots.filter((slot) => slot.state === "ready").length);
   const spanned = $derived(ready?.some((found) => /\.z\d\d$/i.test(found.name)) ?? false);
@@ -103,6 +119,7 @@
   function resize(count: number) {
     if (!Number.isFinite(count)) return;
     count = Math.min(MAX, Math.max(1, Math.round(count)));
+    draft.counted = true;
     while (draft.slots.length < count) draft.slots.push(empty());
     // Al reducir solo se quitan las vacías: un enlace pegado no desaparece solo.
     for (let i = draft.slots.length - 1; i >= 0 && draft.slots.length > count; i -= 1) {
@@ -133,6 +150,7 @@
   }
 
   async function look(slot: Slot) {
+    if (slot.local) return;
     const text = slot.text.trim();
     slot.found = null;
     slot.error = "";
@@ -177,6 +195,26 @@
     slot.error = "";
   }
 
+  /** Con elegir una basta: las demás de su carpeta se encuentran solas. */
+  async function fromPc() {
+    const picked = await open({ multiple: true, directory: false, title: "Elige las partes" });
+    const paths = typeof picked === "string" ? [picked] : picked;
+    if (!paths?.length) return;
+    const action = api.partsLocal(paths);
+    act(action);
+    const files = await action.catch(() => []);
+    for (const file of files) {
+      if (draft.slots.some((slot) => slot.local && slot.text === file.path)) continue;
+      const slot = free(0);
+      if (!slot) return;
+      take(slot, { url: file.path, name: file.name, size: file.size });
+      slot.local = true;
+    }
+    // Si no dijo cuántas son, son las que hay.
+    const filled = draft.slots.filter((slot) => slot.text.trim());
+    if (!draft.counted && filled.length && filled.every((slot) => slot.local)) draft.slots = filled;
+  }
+
   function paste(event: ClipboardEvent, index: number) {
     const urls = partLinks(event.clipboardData?.getData("text") ?? "");
     const slot = draft.slots[index];
@@ -205,7 +243,9 @@
     event.preventDefault();
     if (!ready || mismatch) return;
     busy = true;
-    const action = api.partsCreate(ready, title, draft.dir, draft.password || null);
+    const files = draft.slots.filter((slot) => slot.local).map((slot) => slot.text);
+    const links = draft.slots.flatMap((slot) => (slot.local ? [] : (slot.found ?? [])));
+    const action = api.partsCreate(links, files, title, draft.dir, draft.password || null);
     act(action);
     try {
       await action;
@@ -254,6 +294,10 @@
       Pega el enlace de Mega de cada parte. Puedes pegarlos todos de golpe, o el de la carpeta entera:
       se reparten solos.
     </p>
+    <div class="own">
+      <button type="button" class="soft" onclick={fromPc}>Elegir las que ya tengo en el PC</button>
+      <span>Elige una y encuentra las demás de su carpeta.</span>
+    </div>
 
     <ol>
       {#each draft.slots as slot, i (slot.key)}
@@ -262,7 +306,9 @@
           <div class="field">
             <input
               bind:value={slot.text}
-              aria-label={`Enlace de la parte ${i + 1}`}
+              readonly={slot.local}
+              title={slot.local ? slot.text : undefined}
+              aria-label={slot.local ? `Archivo de la parte ${i + 1}` : `Enlace de la parte ${i + 1}`}
               aria-invalid={slot.state === "error"}
               aria-describedby={`slot-${slot.key}`}
               placeholder="https://mega.nz/file/…"
@@ -279,6 +325,7 @@
               {:else if slot.found}
                 <strong>{slot.found.name}</strong>
                 {#if slot.found.size !== null}· {bytes(slot.found.size)}{/if}
+                {#if slot.local}· en tu PC{/if}
               {/if}
             </small>
           </div>
@@ -312,11 +359,13 @@
         aria-label="Contraseña del comprimido, si tiene"
         placeholder="Contraseña, si tiene"
       />
-      <button class="solid" disabled={!ready || !!mismatch || busy}>Descargar y juntar</button>
+      <button class="solid" disabled={!ready || !!mismatch || busy}
+        >{onPc ? "Juntar" : "Descargar y juntar"}</button
+      >
     </div>
 
     {#if mismatch}
-      <p class="note red" role="alert">{mismatch}. Revisa los enlaces.</p>
+      <p class="note red" role="alert">{mismatch}. Revisa las partes.</p>
     {:else if ready}
       <p class="note">
         {#if title}<strong>{title}</strong>{/if}
@@ -324,8 +373,8 @@
       </p>
       {#if spanned}
         <p class="note">
-          Estas partes (.z01, .z02… y .zip) Ráfaga las descarga, pero no sabe juntarlas: al acabar, abre
-          el .zip con 7-Zip o WinRAR.
+          Ráfaga no sabe juntar estas partes (.z01, .z02… y .zip), solo descargarlas: abre el .zip con
+          7-Zip o WinRAR.
         </p>
       {/if}
     {:else if detected}
@@ -393,6 +442,16 @@
 
   .note {
     margin-top: 10px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  .own {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-top: 12px;
     color: var(--muted);
     font-size: 12.5px;
   }

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use mega::Mega;
 use rafaga_core::{Download, EngineConfig, Event, Found, Manager, Settings, Status};
-use rafaga_parts::{Error, Host, NewSet, Phase, Set, Sets, Verdict};
+use rafaga_parts::{find_local, Error, Host, NewSet, Phase, Set, Sets, Verdict};
 use tempfile::TempDir;
 
 /// Un análisis que da por bueno todo menos lo que se le diga.
@@ -189,10 +189,12 @@ async fn the_last_part_can_be_added_later() {
     assert_eq!(set.phase, Phase::Failed);
     assert!(set.error.unwrap().starts_with("Falta una parte"));
     assert!(!dir.path().join("descargas/Juego").exists());
-    let again = app.sets.add_parts(set.id, inspect(&app, &urls[..1]).await);
+    let again = app
+        .sets
+        .add_parts(set.id, inspect(&app, &urls[..1]).await, &[]);
     assert!(again.is_err());
     let rest = inspect(&app, &urls[1..2]).await;
-    app.sets.add_parts(set.id, rest).unwrap();
+    app.sets.add_parts(set.id, rest, &[]).unwrap();
     let set = app.settled(set.id).await;
     check(&set);
     assert_eq!(set.parts[0].name, "Juego.rar");
@@ -326,4 +328,75 @@ async fn bad_requests_leave_nothing_behind() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(app.manager.list().is_empty());
+}
+
+/// Copia un conjunto de `tests/datos` como si el usuario ya lo tuviera.
+fn own(dir: &TempDir, name: &str) -> PathBuf {
+    let own = dir.path().join("mis cosas");
+    fs::create_dir(&own).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/datos");
+    for entry in fs::read_dir(source.join(name)).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), own.join(entry.file_name())).unwrap();
+    }
+    own
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_already_on_the_pc_are_joined_and_left_alone() {
+    let server = Mega::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let own = own(&dir, "nuevos");
+    fs::write(own.join("Otra cosa.part1.rar"), "x").unwrap();
+    fs::write(own.join("Juego.part2 (1).rar"), "copia").unwrap();
+    // Basta con elegir una.
+    let found = find_local(&[own.join("Juego.part2.rar")]).unwrap();
+    let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Juego.part1.rar", "Juego.part2.rar", "Juego.part3.rar"]
+    );
+    let files: Vec<PathBuf> = found.into_iter().map(|f| f.path).collect();
+    let app = App::open(&dir, &server);
+    let asked = || NewSet {
+        files: files.clone(),
+        ..Default::default()
+    };
+    let id = app.sets.create(asked()).unwrap().id;
+    let set = app.settled(id).await;
+    check(&set);
+    assert!(app.manager.list().is_empty() && !set.parts_dir.exists());
+    // Ni borrar las partes ni quitar el conjunto tocan los archivos del usuario.
+    app.sets.delete_parts(id).unwrap();
+    app.sets.remove(id).unwrap();
+    assert_eq!(fs::read_dir(&own).unwrap().count(), 5);
+
+    // Dos veces la misma, o una que ya no está.
+    let mut twice = asked();
+    twice.files.push(files[0].clone());
+    assert!(matches!(app.sets.create(twice), Err(Error::SameFile(_))));
+    fs::remove_file(&files[2]).unwrap();
+    assert!(matches!(app.sets.create(asked()), Err(Error::NoFile(_))));
+    app.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_on_the_pc_and_links_go_together() {
+    let server = Mega::start().await;
+    let urls = upload(&server, "nuevos");
+    let dir = tempfile::tempdir().unwrap();
+    let own = own(&dir, "nuevos");
+    let app = App::open(&dir, &server);
+    let mut asked = new(inspect(&app, &urls[1..2]).await);
+    asked.files = vec![own.join("Juego.part1.rar")];
+    let id = app.sets.create(asked).unwrap().id;
+    // Falta la última: se añade desde el PC.
+    assert_eq!(app.settled(id).await.phase, Phase::Failed);
+    let last = [own.join("Juego.part3.rar")];
+    app.sets.add_parts(id, Vec::new(), &last).unwrap();
+    let set = app.settled(id).await;
+    check(&set);
+    assert_eq!(app.manager.list().len(), 1);
+    assert_eq!(fs::read_dir(&own).unwrap().count(), 3);
+    app.close().await;
 }

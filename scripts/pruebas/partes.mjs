@@ -19,6 +19,23 @@ const call = async (command, args = {}) => {
   if (answer.error) throw new Error(`${command}: ${answer.error}`);
   return answer.ok;
 };
+const join = async (links, files) => {
+  const { id } = await call("parts_create", { links, files, name: "", dir: null, password: null });
+  let set;
+  for (let i = 0; i < 240; i += 1) {
+    set = (await call("parts_state")).find((s) => s.id === id);
+    if (["failed", "blocked", "password"].includes(set.phase)) break;
+    if (set.phase === "done" && set.annotation?.state === "done") break;
+    await wait(1000);
+  }
+  if (set.phase !== "done" || set.annotation?.state !== "done") {
+    throw new Error(`se quedó en «${set.phase}»: ${set.error}`);
+  }
+  const out = fs.readdirSync(set.path, { recursive: true });
+  if (!out.length) throw new Error("no salió ningún archivo");
+  console.log("Juntado en", set.path, "→", out.join(", "));
+  for (const check of set.annotation.report.checks) console.log(`  ${check.outcome}: ${check.detail}`);
+};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const server = http.createServer((request, response) => {
@@ -50,21 +67,13 @@ try {
     links.push(...(await call("parts_inspect", { url: `http://127.0.0.1:${server.address().port}/${name}` })));
   }
   console.log("Detectadas:", links.map((link) => `${link.name} (${link.size})`).join(", "));
-  const { id } = await call("parts_create", { links, name: "", dir: null, password: null });
-  let set;
-  for (let i = 0; i < 240; i += 1) {
-    set = (await call("parts_state")).find((s) => s.id === id);
-    if (["failed", "blocked", "password"].includes(set.phase)) break;
-    if (set.phase === "done" && set.annotation?.state === "done") break;
-    await wait(1000);
-  }
-  if (set.phase !== "done" || set.annotation?.state !== "done") {
-    throw new Error(`se quedó en «${set.phase}»: ${set.error}`);
-  }
-  const files = fs.readdirSync(set.path, { recursive: true });
-  if (!files.length) throw new Error("no salió ningún archivo");
-  console.log("Juntado en", set.path, "→", files.join(", "));
-  for (const check of set.annotation.report.checks) console.log(`  ${check.outcome}: ${check.detail}`);
+  await join(links, []);
+  // Y otra vez con las partes que ya están en el PC: con una encuentra las demás.
+  const before = fs.readdirSync(samples).sort();
+  const local = await call("parts_local", { paths: [path.join(samples, before[1])] });
+  if (local.length !== before.length) throw new Error(`encontró ${local.length} partes en la carpeta`);
+  await join([], local.map((file) => file.path));
+  if (fs.readdirSync(samples).sort().join() !== before.join()) throw new Error("tocó las partes del usuario");
   const text = await cdp("eval", "document.body.innerText");
   if (!text.includes("Listo, todo junto")) throw new Error(`la ventana no lo enseña:\n${text}`);
   console.log("TODO BIEN");

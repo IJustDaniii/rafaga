@@ -51,13 +51,21 @@ export interface Found {
   size: number | null;
 }
 
+/** Una parte que ya estaba en el PC. */
+export interface LocalFile {
+  path: string;
+  name: string;
+  size: number;
+}
+
 /** Varias partes que se descargan juntas y se unen al acabar. */
 export interface PartSet {
   id: number;
   name: string;
   dir: string;
   partsDir: string;
-  parts: { id: number; name: string }[];
+  /** Con `path`, la parte ya estaba en el PC y no tiene descarga. */
+  parts: { id: number; name: string; path: string | null; size: number }[];
   phase: "downloading" | "joining" | "done" | "password" | "failed" | "blocked";
   error: string | null;
   notice: string | null;
@@ -190,10 +198,17 @@ export const api = {
   shareClear: () => invoke("share_clear"),
   partsState: () => invoke<PartSet[]>("parts_state"),
   partsInspect: (url: string) => invoke<Found[]>("parts_inspect", { url }),
+  partsLocal: (paths: string[]) => invoke<LocalFile[]>("parts_local", { paths }),
   partsTitle: (names: string[]) => invoke<string>("parts_title", { names }),
-  partsCreate: (links: Found[], name: string, dir: string | null, password: string | null) =>
-    invoke<PartSet>("parts_create", { links, name, dir, password }),
-  partsAdd: (id: number, links: Found[]) => invoke("parts_add", { id, links }),
+  partsCreate: (
+    links: Found[],
+    files: string[],
+    name: string,
+    dir: string | null,
+    password: string | null,
+  ) => invoke<PartSet>("parts_create", { links, files, name, dir, password }),
+  partsAdd: (id: number, links: Found[], files: string[]) =>
+    invoke("parts_add", { id, links, files }),
   partsSetPassword: (id: number, password: string) =>
     invoke("parts_set_password", { id, password }),
   partsPause: (id: number) => invoke("parts_pause", { id }),

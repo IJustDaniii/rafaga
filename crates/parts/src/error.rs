@@ -1,13 +1,17 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("No hay ningún enlace")]
+    #[error("No hay ninguna parte")]
     Empty,
     #[error("El enlace de «{0}» está dos veces")]
     SameLink(String),
+    #[error("«{0}» ya está puesto")]
+    SameFile(String),
     #[error("{} de «{name}»", describe_missing(.numbers))]
     MissingParts { name: String, numbers: Vec<u32> },
     #[error("La parte {number} de «{name}» está dos veces")]
     RepeatedPart { name: String, number: u32 },
+    #[error("No se encuentra el archivo «{0}»")]
+    NoFile(String),
     #[error("Falta una parte: «{0}»")]
     MissingVolume(String),
     #[error("El contenido está protegido: hace falta la contraseña")]
@@ -24,6 +28,8 @@ pub enum Error {
     SpannedZip,
     #[error("Ráfaga no sabe abrir este comprimido ({0}). Prueba con 7-Zip o WinRAR")]
     Unsupported(String),
+    #[error("Esos archivos no son partes de nada: no hay qué juntar")]
+    NothingToJoin,
     #[error("Cancelado")]
     Cancelled,
     #[error("Ese conjunto ya no está en la lista")]

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { open } from "@tauri-apps/plugin-dialog";
   import { api, type Download, type PartSet } from "./api";
   import type { Question } from "./Ask.svelte";
   import { bytes, clock, duration, partLinks } from "./format";
@@ -29,7 +30,11 @@
   const parts = $derived(
     set.parts.flatMap((part) => items.find((item) => item.id === part.id) ?? []),
   );
-  const done = $derived(parts.filter((part) => part.status === "finished").length);
+  /** Las que ya estaban en el PC: son del usuario y aquí solo se enseñan. */
+  const own = $derived(set.parts.filter((part) => part.path));
+  const done = $derived(
+    own.length + parts.filter((part) => part.status === "finished").length,
+  );
   const live = $derived(
     parts.some((part) => ["queued", "connecting", "downloading"].includes(part.status)),
   );
@@ -87,6 +92,7 @@
         return set.error ?? "No se pudo juntar";
     }
     const count = `${done} de ${amount}`;
+    if (!parts.length) return "Empezando a juntarlas…";
     if (done === set.parts.length) return `${count} · Analizándolas antes de juntarlas…`;
     const downloaded = parts.reduce((sum, part) => sum + part.downloaded, 0);
     const known = parts.every((part) => part.total !== null);
@@ -103,10 +109,12 @@
 
   function remove() {
     const half = parts.some((part) => part.status !== "finished" && part.downloaded);
-    if (set.phase === "done" || (!half && !done)) return act(api.partsRemove(set.id));
+    if (set.phase === "done" || (!half && !done) || (!parts.length && set.phase !== "joining")) return act(api.partsRemove(set.id));
     ask({
       title: "¿Cancelar este conjunto?",
-      text: `${set.name}. Las partes ya completas se quedan en su carpeta; lo que está a medias se borra.`,
+      text: !parts.length
+        ? `${set.name}. Se deja de juntar; tus archivos se quedan donde están.`
+        : `${set.name}. Las partes ya completas se quedan en su carpeta; lo que está a medias se borra.`,
       action: "Cancelar conjunto",
       run: () => act(api.partsRemove(set.id)),
     });
@@ -144,12 +152,18 @@
     const action = (async () => {
       const found = [];
       for (const url of urls) found.push(...(await api.partsInspect(url)));
-      await api.partsAdd(set.id, found);
+      await api.partsAdd(set.id, found, []);
       link = "";
     })();
     act(action);
     await action.catch(() => {});
     adding = false;
+  }
+
+  async function addFromPc() {
+    const picked = await open({ multiple: true, directory: false, title: "Elige la parte que falta" });
+    const paths = typeof picked === "string" ? [picked] : picked;
+    if (paths?.length) act(api.partsAdd(set.id, [], paths));
   }
 </script>
 
@@ -241,10 +255,12 @@
         placeholder="Si falta una parte, pega su enlace"
       />
       <button class="soft" disabled={!link.trim() || adding}>{adding ? "Buscando…" : "Añadir parte"}</button>
+      <button type="button" class="soft" onclick={addFromPc}>Elegir en el PC</button>
       <button type="button" class="solid" onclick={() => act(api.partsRetry(set.id))}>Reintentar</button>
     </form>
   {:else if set.phase === "done"}
     {#if set.notice}<p>{set.notice}</p>{/if}
+    {#if own.length}<p>Las partes que ya tenías siguen donde estaban: Ráfaga no las borra.</p>{/if}
     {#if settled?.report.level === "red"}
       <p class="red">No abras nada de esa carpeta: {settled.report.summary}</p>
     {/if}
@@ -260,6 +276,12 @@
 
   {#if showParts}
     <ul>
+      {#each own as part (part.path)}
+        <li class="own" title={part.path}>
+          <span>{part.name}</span>
+          <small>{bytes(part.size)} · en tu PC</small>
+        </li>
+      {/each}
       {#each parts as part (part.id)}
         <Row
           item={part}
@@ -370,6 +392,18 @@
     padding: 0 0 0 16px;
     border-left: 2px solid var(--line);
     list-style: none;
+  }
+
+  .own {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    padding: 10px 0;
+    overflow-wrap: anywhere;
+  }
+
+  .own small {
+    color: var(--muted);
   }
 
   ul > :global(li:last-child) {

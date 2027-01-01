@@ -18,6 +18,7 @@ use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
 use crate::join::{join, Job, Joined};
+use crate::local::open_local;
 use crate::output::{free_folder, Progress};
 use crate::plan::{plan, title};
 
@@ -40,10 +41,15 @@ pub enum Phase {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Part {
-    /// Descarga que la trae.
+    /// Descarga que la trae; 0 si ya estaba en el PC.
     pub id: u64,
     /// Nombre original, que es el que dice qué parte es.
     pub name: String,
+    /// Dónde está, si ya estaba en el PC. Es del usuario: solo se lee.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub size: u64,
 }
 
 /// Lo que ve la ventana.
@@ -116,6 +122,8 @@ pub trait Host: Send + Sync + 'static {
 #[derive(Debug, Default)]
 pub struct NewSet {
     pub links: Vec<Found>,
+    /// Partes que ya están en el PC.
+    pub files: Vec<PathBuf>,
     /// Vacío: se deduce de los archivos.
     pub name: String,
     pub dir: Option<PathBuf>,
@@ -204,8 +212,12 @@ impl Sets {
     }
 
     pub fn create(&self, new: NewSet) -> Result<Set> {
-        let links = check_links(&[], new.links)?;
-        let names: Vec<String> = links.iter().map(|l| l.name.clone()).collect();
+        let (links, local) = check(&[], new.links, &new.files)?;
+        let names = links.iter().map(|l| &l.name);
+        let names: Vec<String> = names
+            .chain(local.iter().map(|p| &p.name))
+            .cloned()
+            .collect();
         let name = match new.name.trim() {
             "" => title(&names),
             name => sanitize_file_name(name),
@@ -220,15 +232,18 @@ impl Sets {
         }
         let password = seal_password(new.password.as_deref())?;
         let parts_dir = free_folder(&dir, &format!("{name} (partes)"));
-        // Ya: así otro conjunto con el mismo nombre no la elige también.
-        fs::create_dir(&parts_dir)?;
+        // Ya: así otro conjunto con el mismo nombre no la elige también. Si no hay
+        // nada que descargar, no hace falta.
+        if !links.is_empty() {
+            fs::create_dir(&parts_dir)?;
+        }
         let id = {
             let mut store = self.shared.store.lock();
             store.next_id += 1;
             store.next_id
         };
         let parts = match self.download(id, &parts_dir, links) {
-            Ok(parts) => parts,
+            Ok(parts) => parts.into_iter().chain(local).collect(),
             Err(error) => {
                 let _ = fs::remove_dir(&parts_dir);
                 return Err(error);
@@ -261,14 +276,14 @@ impl Sets {
     }
 
     /// Añade las partes que faltaban.
-    pub fn add_parts(&self, id: u64, links: Vec<Found>) -> Result<()> {
+    pub fn add_parts(&self, id: u64, links: Vec<Found>, files: &[PathBuf]) -> Result<()> {
         let set = self.get(id)?;
         match set.phase {
             Phase::Joining => return Err(Error::Busy),
             Phase::Done => return Err(Error::NotFound),
             _ => {}
         }
-        let links = check_links(&set.parts, links)?;
+        let (links, local) = check(&set.parts, links, files)?;
         for link in &links {
             if self.downloads(&set).any(|(_, d)| d.url == link.url) {
                 return Err(Error::SameLink(link.name.clone()));
@@ -277,7 +292,7 @@ impl Sets {
         let added = self.download(id, &set.parts_dir, links)?;
         self.edit(id, |record| {
             let parts = std::mem::take(&mut record.set.parts);
-            record.set.parts = in_order(parts.into_iter().chain(added).collect());
+            record.set.parts = in_order(parts.into_iter().chain(added).chain(local).collect());
         })?;
         self.retry(id)
     }
@@ -297,6 +312,8 @@ impl Sets {
                 Ok(download) => parts.push(Part {
                     id: download.id,
                     name: link.name,
+                    path: None,
+                    size: 0,
                 }),
                 Err(error) => {
                     for part in parts {
@@ -313,6 +330,7 @@ impl Sets {
         let manager = &self.shared.manager;
         set.parts
             .iter()
+            .filter(|part| part.path.is_none())
             .filter_map(|part| Some((part, manager.get(part.id)?)))
     }
 
@@ -365,6 +383,15 @@ impl Sets {
         let mut files = Vec::with_capacity(set.parts.len());
         let mut waiting = false;
         for part in &set.parts {
+            // No se analiza aquí: se analiza lo que sale de juntarlas.
+            if let Some(path) = &part.path {
+                if !path.is_file() {
+                    let error = Error::MissingVolume(part.name.clone());
+                    return self.stop(set.id, Phase::Failed, &error);
+                }
+                files.push((part.name.clone(), path.clone()));
+                continue;
+            }
             let Some(download) = manager.get(part.id) else {
                 return self.stop(
                     set.id,
@@ -443,9 +470,14 @@ impl Sets {
         let password = password.as_deref().and_then(open_password);
         let (dest, name) = (set.dir.clone(), set.name.clone());
         let host = self.shared.host.clone();
+        let parts = set.parts.iter().enumerate();
+        let keep: HashSet<usize> = parts
+            .filter_map(|(i, part)| part.path.as_ref().map(|_| i))
+            .collect();
         let mut task = self.shared.runtime.spawn_blocking(move || {
             join(&Job {
                 files: &files,
+                keep: &keep,
                 dest: &dest,
                 name: &name,
                 work: &work,
@@ -582,7 +614,7 @@ impl Sets {
         }
         self.shared.store.lock().sets.retain(|r| r.set.id != id);
         self.save();
-        for part in &set.parts {
+        for part in set.parts.iter().filter(|p| p.path.is_none()) {
             let _ = self.shared.manager.remove(part.id);
         }
         self.tidy(set.parts_dir, set.parts.iter().map(|p| p.id).collect());
@@ -700,12 +732,16 @@ fn load(file: &Path) -> Store {
     })
 }
 
-/// Valida los enlaces nuevos junto con las partes que ya había.
-fn check_links(existing: &[Part], links: Vec<Found>) -> Result<Vec<Found>> {
-    if links.is_empty() {
+/// Valida los enlaces y archivos nuevos junto con las partes que ya había.
+fn check(
+    existing: &[Part],
+    links: Vec<Found>,
+    files: &[PathBuf],
+) -> Result<(Vec<Found>, Vec<Part>)> {
+    if links.is_empty() && files.is_empty() {
         return Err(Error::Empty);
     }
-    if existing.len() + links.len() > MAX_PARTS {
+    if existing.len() + links.len() + files.len() > MAX_PARTS {
         return Err(Error::Unsupported("son demasiadas partes".into()));
     }
     let mut seen = HashSet::new();
@@ -717,13 +753,27 @@ fn check_links(existing: &[Part], links: Vec<Found>) -> Result<Vec<Found>> {
         }
         checked.push(link);
     }
-    let names: Vec<String> = existing
-        .iter()
-        .map(|p| p.name.clone())
-        .chain(checked.iter().map(|l| l.name.clone()))
+    let mut local: Vec<Part> = Vec::with_capacity(files.len());
+    for path in files {
+        let file = open_local(path)?;
+        let mut known = existing.iter().chain(&local);
+        if known.any(|p| p.path.as_ref() == Some(path)) {
+            return Err(Error::SameFile(file.name));
+        }
+        local.push(Part {
+            id: 0,
+            name: file.name,
+            path: Some(file.path),
+            size: file.size,
+        });
+    }
+    let parts = existing.iter().chain(&local).map(|p| &p.name);
+    let names: Vec<String> = parts
+        .chain(checked.iter().map(|l| &l.name))
+        .cloned()
         .collect();
     plan(&names)?;
-    Ok(checked)
+    Ok((checked, local))
 }
 
 /// La primera parte, la primera: así se descargan y se ven en orden.

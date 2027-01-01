@@ -1,6 +1,7 @@
 //! Junta las partes ya descargadas: reconoce qué son, las descomprime en una
 //! carpeta aparte y solo cuando todo ha salido bien la pone en su sitio.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,8 @@ const FILE_TYPE: u32 = 0o170_000;
 pub struct Job<'a> {
     /// Las partes, con el nombre que tenían al descargarlas.
     pub files: &'a [(String, PathBuf)],
+    /// Las que ya eran del usuario, por su posición: se leen, pero no se mueven.
+    pub keep: &'a HashSet<usize>,
     /// Dónde va el resultado.
     pub dest: &'a Path,
     pub name: &'a str,
@@ -57,12 +60,16 @@ pub fn join(job: &Job) -> Result<Joined> {
     let names: Vec<String> = job.files.iter().map(|(name, _)| name.clone()).collect();
     let (works, loose) = sort_out(plan(&names)?, job)?;
     if works.is_empty() {
+        if loose.iter().all(|i| job.keep.contains(i)) {
+            return Err(Error::NothingToJoin);
+        }
         return gather(job, &loose);
     }
     fs::create_dir_all(job.dest)?;
     // Si ya existiera, no es nuestra: falla sin tocarla.
     fs::create_dir(job.work)?;
-    let result = extract_all(job, &works, !loose.is_empty());
+    let with_loose = loose.iter().any(|i| !job.keep.contains(i));
+    let result = extract_all(job, &works, with_loose);
     if let Err(error) = fs::remove_dir_all(job.work) {
         if error.kind() != std::io::ErrorKind::NotFound {
             tracing::warn!(%error, "no se pudo borrar la carpeta provisional");
@@ -431,7 +438,7 @@ fn gather(job: &Job, loose: &[usize]) -> Result<Joined> {
     Ok(Joined {
         path,
         moved,
-        notice: notices.pop(),
+        notice: (!notices.is_empty()).then(|| notices.join(". ")),
     })
 }
 
@@ -445,6 +452,10 @@ fn move_loose(
     let mut moved = Vec::new();
     for &index in loose {
         let (name, from) = &job.files[index];
+        if job.keep.contains(&index) {
+            notices.push(format!("«{name}» no es una parte y se queda donde estaba"));
+            continue;
+        }
         match move_into(from, path, name) {
             Ok(to) => moved.push((index, to)),
             Err(error) => {

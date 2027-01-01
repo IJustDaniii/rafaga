@@ -4871,7 +4871,7 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rafaga"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "keyring",
  "parking_lot 0.13.0",
@@ -4898,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4924,7 +4924,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-host"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4937,7 +4937,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-parts"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4957,7 +4957,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-scanner"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "infer",
  "keyring",
@@ -4979,7 +4979,7 @@ dependencies = [
 
 [[package]]
 name = "rafaga-share"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "base64 0.23.1",
  "fastrand",
