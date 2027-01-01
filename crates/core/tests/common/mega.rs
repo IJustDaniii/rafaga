@@ -258,13 +258,14 @@ impl Mega {
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", piece.len());
         socket.write_all(head.as_bytes()).await?;
         for part in piece.chunks(16 * 1024) {
-            socket.write_all(part).await?;
-            self.served.fetch_add(part.len() as u64, Ordering::Relaxed);
+            // Antes de enviar: si no, un archivo pequeño llegaría entero al instante.
             let rate = self.rate.load(Ordering::Relaxed);
             if rate > 0 {
                 let pause = part.len() as f64 / rate as f64;
                 tokio::time::sleep(std::time::Duration::from_secs_f64(pause)).await;
             }
+            socket.write_all(part).await?;
+            self.served.fetch_add(part.len() as u64, Ordering::Relaxed);
         }
         Ok(())
     }

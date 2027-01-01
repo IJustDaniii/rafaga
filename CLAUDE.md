@@ -11,8 +11,8 @@ extensión Chromium. El uso, la arquitectura y las decisiones están en `README.
 
 - 1.3.0: pestaña «Descarga por partes» (`crates/parts`, `crates/app/src/partes.rs`, `Parts.svelte`
   y `PartCard.svelte`) y enlaces de Mega en el motor (`crates/core/src/mega.rs`). Hecha y probada
-  en Linux con Wine y un Mega simulado. **Falta probar en Windows con enlaces reales de Mega**,
-  con Defender y con la ventana de verdad. Sin publicar.
+  en Linux con Wine y un Mega simulado. **Falta probar con enlaces reales de Mega**,
+  además de la comprobación que hace GitHub con unas partes de muestra (sin Mega).
 - 1.2.1: actualizador de la extensión (`crates/app/src/extension.rs`). La app lleva dentro la
   extensión (`include_bytes!`), lee en las preferencias de los navegadores dónde la tienen cargada,
   avisa en amarillo y la sustituye con un botón; `extension/background.js` se recarga sola

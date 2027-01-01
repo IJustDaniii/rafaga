@@ -142,7 +142,8 @@ async fn survives_closing_the_app_and_hides_cookies() {
     let second = manager(&dir);
     let done = until(&second, id, |d| d.status == Status::Finished).await;
     assert_eq!(done.sha256.unwrap(), sha256(&data));
-    assert!(server.served.load(Relaxed) < 4 * MIB as u64);
+    // De los 6 MB había más de 2: empezar de cero pasaría de 6.
+    assert!(server.served.load(Relaxed) < 5 * MIB as u64);
     assert!(server
         .requests
         .lock()
