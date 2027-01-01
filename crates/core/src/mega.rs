@@ -58,7 +58,7 @@ pub enum Link {
 }
 
 /// Un archivo encontrado en un enlace, con el enlace que lleva solo a él.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     pub url: String,
     pub name: String,

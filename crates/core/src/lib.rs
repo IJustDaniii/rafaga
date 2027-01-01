@@ -18,11 +18,12 @@ mod writer;
 
 pub use engine::{Bottleneck, Completed, Destination, EngineConfig, Job, Progress};
 pub use error::{Error, Result};
-pub use filename::{sanitize_file_name, Category};
+pub use filename::{numbered, sanitize_file_name, split_extension, Category};
 pub use http::{build_client, probe, Expectation, RemoteInfo, RequestHeaders};
 pub use limiter::RateLimiter;
 pub use manager::{AddRequest, Download, Event, Manager, Settings, Status};
 pub use mega::Found;
+pub use secret::{open as unseal, seal};
 pub use state::write_atomic;
 
 /// Piezas de bajo nivel que usan los tests de integración y el benchmark.
