@@ -20,7 +20,10 @@ jobs:
       - name: Carpeta de la interfaz
         run: New-Item -ItemType Directory -Force crates/app/ui/dist
       - run: cargo fmt --all --check
-      - run: cargo test --workspace --no-fail-fast
+      - run: cargo test --workspace --no-fail-fast -- --skip eight_connections_beat_one --skip global_speed_limit
+      # Miden tiempos: con las demás a la vez, en un equipo compartido, no dicen nada.
+      - run: cargo test -p rafaga-core --test engine eight_connections_beat_one
+      - run: cargo test -p rafaga-core --test manager global_speed_limit
       - run: node --test scripts/extension.test.mjs
 
   instalador:
