@@ -23,6 +23,36 @@ Al actualizar se sustituye `rules\rafaga.yar`: guarda tus reglas en otro archivo
 
 > Un resultado verde no garantiza que el archivo sea seguro.
 
+### Descarga por partes
+
+Para lo que viene partido en varios archivos de **Mega** (o de otra web con enlaces directos).
+
+1. Di cuántas partes son y pega el enlace de cada una. Con todos los enlaces copiados, o con
+   el de la carpeta de Mega, basta pegar una vez: se reparten solos.
+2. Debajo de cada enlace sale el archivo detectado y su tamaño. Si por los nombres se ve que
+   falta una parte o hay una repetida, lo dice antes de descargar nada.
+3. **Descargar y juntar**. Si el comprimido tiene contraseña, ponla ahí o cuando la pida.
+
+Cuando están todas y el análisis de cada una ha terminado, las junta y analiza el resultado:
+
+| Partes | Qué hace |
+| --- | --- |
+| `.part1.rar`, `.part2.rar`… · `.rar`, `.r00`, `.r01`… | Descomprime (con o sin contraseña) |
+| `.7z.001`, `.zip.001`, `.rar.001`… | Las une y descomprime |
+| `.iso.001`, `.bin.001`… | Las pega en un solo archivo |
+| Varios `.rar`, `.zip` o `.7z` enteros | Descomprime todos en la misma carpeta |
+| `.z01`, `.z02`… y `.zip` | Solo las descarga: se abren con 7-Zip o WinRAR |
+
+Trabaja en una carpeta aparte, *«Nombre (juntando)»*, que solo pasa a su sitio si todo salió
+bien y las sumas de comprobación cuadran. No pisa nada que ya exista, no escribe fuera de su
+carpeta, no ejecuta nada y no toca las partes: se borran solo con **Borrar las partes**. Si una
+llegó mal, se puede descargar otra vez sin repetir las demás. Con una parte en rojo no se junta.
+
+Hace falta cerca del doble de sitio: las partes y lo que sale de ellas. Mega limita cuánto se
+puede descargar gratis; al llegar al tope, Ráfaga dice la hora y sigue sola donde iba.
+
+Un enlace suelto de Mega también vale en la pestaña *Descargas*.
+
 ### Enviar a un amigo
 
 La pestaña **Enviar** pasa un archivo cualquiera de tu PC al de un amigo, directo y sin
@@ -116,6 +146,7 @@ cargo run --release -p rafaga-core --example escenarios  # situaciones reales si
 | Parte | Qué hace |
 | --- | --- |
 | `crates/core` | Motor: trozos, reanudación, cola, límites y hash. No sabe nada de la interfaz. |
+| `crates/parts` | Descarga por partes: ordena el conjunto, lo descarga con el motor y lo junta. Sin interfaz. |
 | `crates/scanner` | Defender, VirusTotal, tipo real, comprimidos, firma, YARA, marca de Internet y cuarentena. |
 | `crates/app` | Ventana, bandeja y puente entre ambos. La interfaz está en `ui/`. |
 | `crates/share` | Enviar: contactos, invitaciones y protocolo de transferencia sobre iroh. Sin interfaz. |
@@ -140,6 +171,9 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 - **Ninguna descarga se pierde.** El navegador no cancela la suya hasta que Ráfaga
   comprueba que obtiene el mismo archivo. Las que nacen de un formulario (POST) o no
   coinciden se quedan en el navegador.
+- **Mega se descifra al vuelo.** Los archivos van cifrados y la clave está en el enlace, detrás
+  de `#`: no se manda a Mega. Al acabar se comprueba la suma que trae la propia clave.
+- **El orden de las partes sale del nombre**, no de cómo se pegaron los enlaces.
 - **Verde exige un antivirus.** Sin Defender ni VirusTotal, lo máximo es amarillo.
 
 ### Datos y privacidad
@@ -147,6 +181,8 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 - Ajustes, lista y cuarentena: `%LOCALAPPDATA%\Rafaga`.
 - Clave de VirusTotal, clave privada de Enviar y token de GitHub (opcional): Administrador de credenciales de Windows.
 - Contactos y envíos: `enviar.json`, en la misma carpeta.
+- Conjuntos de partes: `partes.json`, en la misma carpeta. La contraseña del comprimido va
+  cifrada con DPAPI y se olvida al acabar.
 - Cookies de descargas sin terminar: cifradas con DPAPI para tu usuario. Solo se
   mandan al sitio de origen.
 - Reglas YARA: carpeta `rules`, junto al ejecutable.
@@ -158,6 +194,9 @@ navegador → extensión → rafaga-host.exe → canal con nombre → Ráfaga �
 - No descarga vídeo en *streaming* (HLS/DASH) ni torrents.
 - Los enlaces que caducan no se pueden reanudar pasado su plazo.
 - Las ventanas de incógnito no se interceptan.
-- El contenido de comprimidos con contraseña no se puede revisar.
+- El contenido de comprimidos con contraseña no se puede revisar. Al juntar partes sí se
+  analiza lo que sale de ellas.
+- Mega: solo enlaces públicos, sin iniciar sesión; no se salta su cuota gratuita. Descarga por
+  partes no junta los ZIP repartidos en `.z01`.
 - Enviar: solo archivos (no carpetas), a un destinatario cada vez; sin chat ni móvil. Para
   que continúe tras un corte, el emisor tiene que seguir con Ráfaga abierta.
